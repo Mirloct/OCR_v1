@@ -1,5 +1,7 @@
 # Factura OCR local
 
+📘 **¿Primera vez? Lee el [MANUAL.md](MANUAL.md)** (instalación y uso paso a paso).
+
 Ingesta, OCR multi-motor, votación, validación humana y consolidado Excel de comprobantes electrónicos peruanos. Todo corre en tu PC; la web solo escucha en `127.0.0.1`.
 
 ## Instalar en cualquier máquina (Windows, macOS o Linux)
