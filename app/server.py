@@ -1,0 +1,215 @@
+"""Servidor local (solo 127.0.0.1) que sirve la web y la API. Sin dependencias web externas."""
+import argparse
+import io
+import json
+import secrets
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import export, stats
+from .core import Core
+from .extract import CRITICAL, FIELDS
+from .ingest import MAX_FILE_BYTES
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = {"/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def make_handler(core, token):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "FacturaOCR"
+
+        def log_message(self, *args):
+            pass  # no registrar nombres de archivo en consola
+
+        def send(self, code, body, ctype="application/json", extra=()):
+            if not isinstance(body, bytes):
+                body = json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith(("text", "application/json")) else ""))
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                         ("Content-Security-Policy", CSP), ("Referrer-Policy", "no-referrer"), *extra):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def guard(self, url):
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            if host not in ("127.0.0.1", "localhost"):  # evita DNS rebinding
+                self.send(403, {"error": "Host no permitido"})
+                return False
+            if url.path.startswith("/api/"):
+                given = self.headers.get("X-Token") or parse_qs(url.query).get("t", [""])[0]
+                if not secrets.compare_digest(given, token):
+                    self.send(403, {"error": "Sesión inválida: recarga la página"})
+                    return False
+            return True
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            if not self.guard(url):
+                return
+            try:
+                self.route_get(url.path)
+            except Exception as e:
+                core.diag.event("error_web", ruta=url.path.split("/")[1:3], error=core.diag.error_info(e))
+                self.send(500, {"error": f"{type(e).__name__}: {e}"})
+
+        def route_get(self, path):
+            if path == "/":
+                html = (ROOT / "web" / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", token)
+                return self.send(200, html.encode(), "text/html")
+            if path in STATIC:
+                name, ctype = STATIC[path]
+                return self.send(200, (ROOT / "web" / name).read_bytes(), ctype)
+            if path == "/api/state":
+                docs, ranking = core.summary()
+                return self.send(200, {
+                    "docs": docs, "ranking": ranking, "progress": core.progress, "notes": core.notes,
+                    "fields": FIELDS, "critical": CRITICAL,
+                    "engines": [{"id": i, "label": e.label, "available": core.avail[i][0],
+                                 "note": core.avail[i][1], "heavy": e.heavy, "kinds": sorted(e.kinds)}
+                                for i, e in core.registry.items()]})
+            parts = path.strip("/").split("/")
+            if len(parts) == 3 and parts[1] == "doc":
+                doc = core.document(parts[2])
+                return self.send(200 if doc else 404, doc or {"error": "No existe"})
+            if len(parts) == 4 and parts[1] == "page" and parts[3].isdigit():
+                doc = core.q("SELECT kind FROM docs WHERE sha=?", (parts[2],))
+                pages = core.pages(parts[2], doc[0][0]) if doc else []
+                n = int(parts[3])
+                if not 1 <= n <= len(pages):
+                    return self.send(404, {"error": "Página no existe"})
+                page = pages[n - 1]
+                if page["image"] is None:
+                    return self.send(200, {"text": "\n".join(
+                        "   ".join("" if c is None else str(c) for c in row) for row in page.get("rows", []))
+                        or "\n".join(s["t"] for s in page["native"])})
+                buf = io.BytesIO()
+                page["image"].save(buf, "JPEG", quality=85)
+                return self.send(200, buf.getvalue(), "image/jpeg")
+            if path == "/api/stats":
+                return self.send(200, stats.compute(export._docs(core)[0]))
+            if path == "/api/diagnostico":
+                analysis = core.analysis()
+                analysis.pop("casos")
+                analysis["carpeta"] = str(core.dir.resolve())
+                return self.send(200, analysis)
+            if path in ("/api/diagnostico_anonimo.zip", "/api/diagnostico_completo.zip"):
+                full = path.endswith("completo.zip")
+                return self.send(200, core.diag.bundle(core.analysis(), full), "application/zip",
+                                 [("Content-Disposition", f"attachment; filename={path.rsplit('/', 1)[1]}")])
+            if path == "/api/export.xlsx":
+                return self.send(200, export.xlsx(core), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                 [("Content-Disposition", "attachment; filename=facturas_consolidado.xlsx")])
+            if path == "/api/export.csv":
+                return self.send(200, export.csv_bytes(core), "text/csv",
+                                 [("Content-Disposition", "attachment; filename=facturas.csv")])
+            if path == "/api/export.json":
+                return self.send(200, export.feedback_json(core), "application/json",
+                                 [("Content-Disposition", "attachment; filename=feedback_modelos.json")])
+            self.send(404, {"error": "No existe"})
+
+        def do_POST(self):
+            url = urlparse(self.path)
+            if not self.guard(url):
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 <= length <= MAX_FILE_BYTES:
+                    self.close_connection = True
+                    return self.send(413, {"error": "Archivo supera 60 MB"})
+                body = self.rfile.read(length)
+                if url.path == "/api/upload":
+                    name = parse_qs(url.query).get("name", ["archivo"])[0]
+                    return self.send(200, {"added": core.add(name, body)})
+                data = json.loads(body or b"{}")
+                if url.path == "/api/process":
+                    # siempre todos los motores disponibles: la web no puede elegir un subconjunto
+                    n = core.enqueue(data.get("shas"), None, bool(data.get("force")))
+                    return self.send(200, {"queued": n})
+                if url.path == "/api/cancel":
+                    core.cancel.set()
+                    return self.send(200, {"ok": True})
+                if url.path == "/api/validate":
+                    core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
+                                  data.get("note", ""), background=True, items=data.get("items"))
+                    return self.send(200, {"ok": True})
+                if url.path == "/api/learn":
+                    return self.send(200, {"reglas_nuevas": len(core.learn())})
+                if url.path == "/api/forget_rule":
+                    core.diag.forget_rule(data["patron"], data["campo"])
+                    core.refresh_report()
+                    return self.send(200, {"ok": True})
+                if url.path == "/api/delete":
+                    if not data.get("sha") and data.get("all") is not True:
+                        return self.send(400, {"error": "Indica qué borrar"})
+                    core.delete(data.get("sha"))
+                    return self.send(200, {"ok": True})
+                self.send(404, {"error": "No existe"})
+            except (ValueError, KeyError) as e:
+                self.send(400, {"error": str(e)})
+            except Exception as e:
+                core.diag.event("error_web", ruta=url.path, error=core.diag.error_info(e))
+                self.send(500, {"error": f"{type(e).__name__}: {e}"})
+
+    return Handler
+
+
+def load_config():
+    path = ROOT / "config.json"
+    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+
+
+class LocalServer(ThreadingHTTPServer):
+    # En Windows, SO_REUSEADDR deja que dos procesos compartan el puerto sin avisar
+    allow_reuse_address = sys.platform != "win32"
+
+
+def serve(core, port):
+    token = secrets.token_urlsafe(24)
+    return LocalServer(("127.0.0.1", port), make_handler(core, token))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Factura OCR local")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--data", default=str(ROOT / "data"))
+    ap.add_argument("--carpeta", help="Procesa una carpeta en lote y escribe el Excel (sin web)")
+    ap.add_argument("--salida", default="facturas_consolidado.xlsx")
+    args = ap.parse_args(argv)
+    core = Core(args.data, load_config())
+    if args.carpeta:
+        files = [p for p in sorted(Path(args.carpeta).rglob("*")) if p.is_file()]
+        if not files:
+            sys.exit("La carpeta no tiene archivos")
+        added = [a for p in files if p.stat().st_size <= MAX_FILE_BYTES for a in core.add(p.name, p.read_bytes())]
+        core.enqueue([a["sha"] for a in added])
+        core.wait()
+        Path(args.salida).write_bytes(export.xlsx(core))
+        print(f"{len(added)} documentos -> {args.salida} (errores de motor: {core.progress['errors']})")
+        return
+    try:
+        server = serve(core, args.port)
+    except OSError:
+        server = serve(core, 0)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"Factura OCR en {url}\nCierra esta ventana o pulsa Ctrl+C para detener.")
+    if not args.no_browser:
+        threading.Timer(0.8, webbrowser.open, [url]).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,427 @@
+"""Almacén SQLite, cola de procesamiento (un motor pesado a la vez) y operaciones de negocio."""
+import hashlib
+import json
+import queue
+import sqlite3
+import threading
+import time
+from collections import OrderedDict
+from pathlib import Path
+
+from . import engines as eng
+from . import ensemble, extract, ingest
+from .diagnostics import Diagnostics
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS docs(sha TEXT PRIMARY KEY, name TEXT, kind TEXT, size INT, added REAL, pages INT, error TEXT);
+CREATE TABLE IF NOT EXISTS results(sha TEXT, engine TEXT, ts REAL, data TEXT, error TEXT, PRIMARY KEY(sha, engine));
+CREATE TABLE IF NOT EXISTS marks(sha TEXT, engine TEXT, ver TEXT, PRIMARY KEY(sha, engine));
+CREATE TABLE IF NOT EXISTS validations(id INTEGER PRIMARY KEY, sha TEXT, ts REAL, reviewer TEXT, data TEXT);
+"""
+
+
+class Core:
+    def __init__(self, data_dir, config=None):
+        self.dir = Path(data_dir)
+        (self.dir / "files").mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.dir / "facturas.db", check_same_thread=False)
+        self.db.executescript(SCHEMA)
+        self.lock = threading.RLock()
+        self.config = config or {}
+        self.diag = Diagnostics(self.dir)
+        self.registry, self.notes = eng.build_registry(self.config)
+        self.avail = {i: e.available() for i, e in self.registry.items()}
+        self.queue = queue.Queue()
+        self.queued = set()  # (sha, motor) en cola o en curso: no se encola dos veces
+        self.code = b"".join((Path(__file__).parent / n).read_bytes().replace(b"\r\n", b"\n")
+                             for n in ("extract.py", "engines.py", "ingest.py"))
+        self.progress = {"total": 0, "done": 0, "current": "", "errors": 0}
+        self.cancel = threading.Event()
+        self.page_cache = OrderedDict()
+        self._backfill_copies()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    # ---------- utilidades
+    def q(self, sql, args=()):
+        with self.lock:
+            cur = self.db.execute(sql, args)
+            rows = cur.fetchall()
+            self.db.commit()
+            return rows
+
+    def meta(self):
+        return {i: {"family": e.family, "prior": e.prior} for i, e in self.registry.items()}
+
+    def file_bytes(self, sha):
+        return (self.dir / "files" / sha).read_bytes()
+
+    def pages(self, sha, kind):
+        with self.lock:
+            if sha in self.page_cache:
+                self.page_cache.move_to_end(sha)
+                return self.page_cache[sha]
+        pages = ingest.load_pages(kind, self.file_bytes(sha))
+        with self.lock:
+            self.page_cache[sha] = pages
+            while len(self.page_cache) > 4:
+                self.page_cache.popitem(last=False)
+        return pages
+
+    def _backfill_copies(self):
+        """Documentos cargados antes de existir el diagnóstico: genera sus copias una vez."""
+        for sha, name, kind, error in self.q("SELECT sha, name, kind, error FROM docs"):
+            if (self.dir / "copias" / sha / "info.json").exists() or not (self.dir / "files" / sha).exists():
+                continue
+            try:
+                self.diag.save_input(sha, name, self.file_bytes(sha), [] if error else self.pages(sha, kind))
+                self.diag.event("copia_retroactiva", sha=sha, tipo=kind)
+            except Exception as e:
+                self.diag.event("copia_fallida", sha=sha, error=self.diag.error_info(e))
+
+    # ---------- ingesta
+    def add(self, name, data):
+        added = []
+        for fname, blob, kind, error in ingest.expand(name, data):
+            sha = hashlib.sha256(blob or fname.encode()).hexdigest()
+            if self.q("SELECT 1 FROM docs WHERE sha=? AND error IS NULL", (sha,)):
+                added.append({"sha": sha, "name": fname, "duplicate": True})
+                continue
+            npages, pages, info = 0, [], None
+            if not error:
+                (self.dir / "files" / sha).write_bytes(blob)
+                try:
+                    pages = self.pages(sha, kind)
+                    npages = len(pages)
+                    if kind == "xml":
+                        extract.parse_xml(blob)
+                except Exception as e:
+                    error = f"{type(e).__name__}: {e}"[:300]
+                    info = self.diag.error_info(e)
+            try:
+                self.diag.save_input(sha, fname, blob, pages)
+            except Exception as e:  # el diagnóstico nunca debe frenar la carga
+                self.diag.event("copia_fallida", sha=sha, error=self.diag.error_info(e))
+            self.diag.event("ingesta", sha=sha, tipo=kind, bytes=len(blob), paginas=npages,
+                            error=info or ({"tipo": "IngestError", "mensaje": error, "donde": []} if error else None))
+            self.q("INSERT OR REPLACE INTO docs VALUES(?,?,?,?,?,?,?)",
+                   (sha, fname[:200], kind or "?", len(blob), time.time(), npages, error))
+            added.append({"sha": sha, "name": fname, "kind": kind, "error": error})
+        return added
+
+    # ---------- qué está ya mapeado
+    def versions(self):
+        """Huella de lo que determina cada lectura: si cambia, la lectura guardada queda desactualizada."""
+        parser = hashlib.sha256(self.code + json.dumps(self.diag.extra_patterns(), sort_keys=True).encode()).hexdigest()[:16]
+        # los modelos de visión devuelven los campos ellos mismos y tardan minutos: solo cambian si cambia el modelo
+        return {i: e.label if e.heavy else parser for i, e in self.registry.items()}
+
+    def pending(self, shas=None):
+        """{(sha, motor): motivo} de lo que falta procesar. Motivo: nuevo | error | desactualizado."""
+        vers = self.versions()
+        marks = {(s, e): v for s, e, v in self.q("SELECT sha, engine, ver FROM marks")}
+        results = {(s, e): error for s, e, error in self.q("SELECT sha, engine, error FROM results")}
+        validated = {r[0] for r in self.q("SELECT DISTINCT sha FROM validations")}
+        out = {}
+        for sha, kind in self.q("SELECT sha, kind FROM docs WHERE error IS NULL ORDER BY added"):
+            if shas and sha not in shas:
+                continue
+            for eid, engine in self.registry.items():
+                if kind not in engine.kinds or not self.avail[eid][0]:
+                    continue
+                key = (sha, eid)
+                if results.get(key):
+                    out[key] = "error"
+                elif key not in results and key not in marks:
+                    out[key] = "nuevo"
+                # lo validado por una persona no se vuelve a leer solo
+                elif sha not in validated and marks.get(key) != vers[eid]:
+                    out[key] = "desactualizado"
+        return out
+
+    # ---------- procesamiento
+    def enqueue(self, shas=None, engine_ids=None, force=False):
+        ids = [i for i in (engine_ids or self.registry) if i in self.registry]
+        docs = self.q("SELECT sha, kind FROM docs WHERE error IS NULL ORDER BY added")
+        wanted = set(shas) if shas else None
+        todo = self.pending(wanted)
+        tasks = []
+        # agrupado por motor: cada modelo se carga una vez y recorre todo el lote
+        order = sorted(ids, key=lambda i: self.registry[i].heavy)
+        for eid in order:
+            for sha, kind in docs:
+                if (wanted and sha not in wanted) or (not force and (sha, eid) not in todo):
+                    continue
+                compatible = kind in self.registry[eid].kinds
+                # un XML/hoja no pasa por OCR; el resto se decide al cargar las páginas
+                if compatible and self.avail[eid][0] and (sha, eid) not in self.queued:
+                    tasks.append((sha, kind, eid))
+        with self.lock:
+            if self.progress["done"] >= self.progress["total"]:
+                self.progress.update(total=0, done=0, errors=0)
+            if tasks and not self.progress["total"]:
+                self.diag.start_run({i: self.registry[i].label for i in ids if self.avail[i][0]},
+                                    self.config, len(tasks))
+            self.progress["total"] += len(tasks)
+            self.cancel.clear()
+        for t in tasks:
+            self.queued.add((t[0], t[2]))
+            self.queue.put(t)
+        return len(tasks)
+
+    def run_one(self, sha, kind, eid):
+        start = time.perf_counter()
+        try:
+            pages = self.pages(sha, kind)
+            if not self.registry[eid].supports(kind, pages):
+                self.diag.event("motor_omitido", sha=sha, motor=eid)
+                self._mark(sha, eid)
+                return
+            # en documentos ya validados no se aplican reglas aprendidas: se medirían contra sí mismas
+            extract.ACTIVE_RULES = {} if self.validation(sha) else self.diag.extra_patterns()
+            try:
+                res = eng.execute(self.registry[eid], kind, self.file_bytes(sha), pages)
+            finally:
+                extract.ACTIVE_RULES = {}
+            self._record(sha, eid, res)
+            res = {k: v for k, v in res.items() if k != "segments"}
+            self.q("INSERT OR REPLACE INTO results VALUES(?,?,?,?,NULL)",
+                   (sha, eid, time.time(), json.dumps(res, ensure_ascii=False)))
+            self._mark(sha, eid)
+            self.diag.event("motor_ok", sha=sha, motor=eid, segundos=res["seconds"],
+                            campos=sum(v is not None for v in res["fields"].values()),
+                            observaciones=len(res["issues"]))
+        except Exception as e:  # el fallo de un motor queda registrado y el lote continúa
+            self.progress["errors"] += 1
+            info = self.diag.error_info(e)
+            self._record(sha, eid, None, info)
+            self.q("INSERT OR REPLACE INTO results VALUES(?,?,?,NULL,?)",
+                   (sha, eid, time.time(), f"{type(e).__name__}: {e}"[:500]))
+            self.diag.event("motor_error", sha=sha, motor=eid, segundos=round(time.perf_counter() - start, 3),
+                            error=info)
+
+    def _mark(self, sha, eid):
+        self.q("INSERT OR REPLACE INTO marks VALUES(?,?,?)", (sha, eid, self.versions()[eid]))
+
+    def _record(self, sha, eid, res, error=None):
+        try:
+            self.diag.save_reading(sha, eid, res, error)
+        except Exception as e:
+            self.diag.event("copia_fallida", sha=sha, error=self.diag.error_info(e))
+
+    def _worker(self):
+        while True:
+            sha, kind, eid = self.queue.get()
+            try:
+                if not self.cancel.is_set() and self.q("SELECT 1 FROM docs WHERE sha=?", (sha,)):
+                    row = self.q("SELECT name FROM docs WHERE sha=?", (sha,))
+                    self.progress["current"] = f"{self.registry[eid].label} → {row[0][0]}"
+                    self.run_one(sha, kind, eid)
+            except Exception as e:
+                self.diag.event("error_interno", sha=sha, error=self.diag.error_info(e))
+            finally:
+                self.queued.discard((sha, eid))
+                self.progress["done"] += 1
+                if self.progress["done"] >= self.progress["total"]:
+                    self.progress["current"] = ""
+                    self.diag.end_run(self.progress["errors"], self.cancel.is_set())
+                    self.refresh_report()
+                self.queue.task_done()
+
+    # ---------- diagnóstico
+    def analysis(self):
+        docs = []
+        for (sha,) in self.q("SELECT DISTINCT sha FROM validations"):
+            val, (res, errors) = self.validation(sha), self.results_for(sha)
+            kind = self.q("SELECT kind FROM docs WHERE sha=?", (sha,))
+            docs.append({"sha": sha, "kind": kind[0][0] if kind else "?", "truth": val["truth"], "results": res,
+                         "errors": errors, "ensemble": val.get("ensemble_at_review")})
+        return self.diag.rca(docs)
+
+    def refresh_report(self):
+        try:
+            self.diag.write_report(self.analysis())
+        except Exception as e:
+            self.diag.event("error_reporte", error=self.diag.error_info(e))
+
+    def learn(self):
+        data = []
+        for (sha,) in self.q("SELECT DISTINCT sha FROM validations"):
+            data.append((sha, self.validation(sha)["truth"], list(self.results_for(sha)[0])))
+        try:
+            added = self.diag.learn(data)
+        except Exception as e:
+            self.diag.event("error_aprendizaje", error=self.diag.error_info(e))
+            added = []
+        self.refresh_report()
+        return added
+
+    # ---------- lectura
+    def results_for(self, sha):
+        ok, errors = {}, {}
+        for eid, data, error in self.q("SELECT engine, data, error FROM results WHERE sha=?", (sha,)):
+            if data:
+                ok[eid] = json.loads(data)
+            else:
+                errors[eid] = error
+        return ok, errors
+
+    def validation(self, sha):
+        rows = self.q("SELECT ts, reviewer, data FROM validations WHERE sha=? ORDER BY id DESC LIMIT 1", (sha,))
+        if not rows:
+            return None
+        return {"ts": rows[0][0], "reviewer": rows[0][1], **json.loads(rows[0][2])}
+
+    def validated_docs(self):
+        out = []
+        for (sha,) in self.q("SELECT DISTINCT sha FROM validations"):
+            v, (res, errors) = self.validation(sha), self.results_for(sha)
+            for eid in errors:  # un motor que falló cuenta como campos omitidos
+                res[eid] = {"fields": {}, "seconds": None}
+            out.append({"truth": v["truth"], "results": res, "chosen": v.get("chosen", {}),
+                        "ensemble_at_review": v.get("ensemble_at_review")})
+        return out
+
+    def ranking(self):
+        docs = self.validated_docs()
+        stats, table = ensemble.leaderboard(docs)
+        return stats, {"table": table, "champion": ensemble.champion(table, len(docs)),
+                       "by_field": ensemble.best_per_field(stats), "validated_docs": len(docs)}
+
+    def document(self, sha, stats=None):
+        rows = self.q("SELECT name, kind, size, pages, error FROM docs WHERE sha=?", (sha,))
+        if not rows:
+            return None
+        name, kind, size, npages, error = rows[0]
+        if stats is None:
+            stats = self.ranking()[0]
+        res, errors = self.results_for(sha)
+        voted = ensemble.vote(res, self.meta(), stats) if res else {}
+        if voted and not self.validation(sha):
+            self._apply_issuer_memory(voted)
+        best_items = max(res.items(), key=lambda kv: (
+            self.registry.get(kv[0]) is not None and kv[0] == "xml_ubl", kv[0] != "doctr",
+            len(kv[1]["items"]), self.registry[kv[0]].prior if kv[0] in self.registry else 0),
+            default=(None, {"items": [], "cuotas": []}))
+        fields = {k: voted[k]["value"] for k in voted}
+        issues = extract.validate(fields, best_items[1]["items"], best_items[1]["cuotas"]) if voted else []
+        reviewed = self.validation(sha)
+        items = reviewed["items"] if reviewed and reviewed.get("items") is not None else best_items[1]["items"]
+        return {"sha": sha, "name": name, "kind": kind, "size": size, "pages": npages, "error": error,
+                "results": res, "errors": errors, "ensemble": voted, "issues": issues,
+                "items": items, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],
+                "items_engine": "revisor" if items is not best_items[1]["items"] else best_items[0],
+                "validation": reviewed}
+
+    def _apply_issuer_memory(self, voted):
+        """Emisor ya validado antes (mismo RUC): propone su nombre y dirección confirmados."""
+        ruc = voted["ruc_emisor"]["value"]
+        if not ruc or not extract.valid_ruc(ruc) or voted["ruc_emisor"]["level"] == "conflicto":
+            return
+        for (data,) in self.q("SELECT data FROM validations ORDER BY id DESC"):
+            truth = json.loads(data)["truth"]
+            if truth.get("ruc_emisor") != ruc:
+                continue
+            for k in ("emisor", "direccion_emisor"):
+                v = voted[k]
+                if truth.get(k) and v["level"] != "xml" and \
+                        extract.compare_key(k, truth[k]) != extract.compare_key(k, v["value"]):
+                    if v["value"]:
+                        v["alternatives"].insert(0, {"value": v["value"], "engines": v["support"]})
+                    v.update(value=truth[k], support=[], level="memoria", score=1.0)
+            return
+
+    def summary(self):
+        stats, ranking = self.ranking()
+        docs, keys = [], {}
+        todo = {}
+        for (sha, _), why in self.pending().items():
+            todo.setdefault(sha, set()).add(why)
+        for (sha,) in self.q("SELECT sha FROM docs ORDER BY added"):
+            d = self.document(sha, stats)
+            val = d["validation"]
+            fields = val["truth"] if val else {k: v["value"] for k, v in d["ensemble"].items()}
+            conflicts = sum(v["level"] in ("conflicto", "no_cuadra") for v in d["ensemble"].values())
+            status = ("error" if d["error"] else "validado" if val else "pendiente" if d["results"]
+                      else "fallido" if d["errors"] else "sin_procesar")
+            why = todo.get(sha, set())
+            mapping = ("—" if d["error"] else "sin procesar" if not d["results"] and not d["errors"]
+                       else "desactualizado" if "desactualizado" in why else "faltan motores" if "nuevo" in why
+                       else "reintentar" if why else "al día")
+            row = {"sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
+                   "conflicts": 0 if val else conflicts, "issues": len(d["issues"]),
+                   "engines": len(d["results"]), "failed": len(d["errors"]),
+                   "descripcion": "\n".join(i.get("descripcion") or "" for i in d["items"]).strip(),
+                   **{k: fields.get(k) for k in ("numero", "ruc_emisor", "emisor", "fecha_emision", "moneda", "total")}}
+            if row["ruc_emisor"] and row["numero"]:
+                keys.setdefault((row["ruc_emisor"], row["numero"]), []).append(row)
+            docs.append(row)
+        for group in keys.values():
+            if len(group) > 1:
+                for row in group:  # la primera cargada es la original; el resto, copias de la misma factura
+                    row["repeated_with"] = [o["name"] for o in group if o is not row]
+                    row["is_copy"] = row is not group[0]
+        return docs, ranking
+
+    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None):
+        d = self.document(sha)
+        if not d or not d["results"]:
+            raise ValueError("El documento no tiene resultados que validar")
+        clean = {}
+        for k, v in truth.items():
+            if k not in extract.FIELDS:
+                continue
+            if v is None or not str(v).strip():
+                clean[k] = None
+                continue
+            norm = extract.normalize(k, v)
+            if norm is None:
+                raise ValueError(f"Valor no interpretable en '{k}': {v}")
+            clean[k] = norm
+        previous = self.validation(sha)
+        snapshot = (previous or {}).get("ensemble_at_review") or {k: v["value"] for k, v in d["ensemble"].items()}
+        payload = {"truth": clean, "ensemble_at_review": snapshot, "note": str(note)[:1000],
+                   "items": self._clean_items(items),
+                   "chosen": {k: v for k, v in (chosen or {}).items() if k in extract.FIELDS and v in d["results"]}}
+        self.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
+               (sha, time.time(), str(reviewer)[:100], json.dumps(payload, ensure_ascii=False)))
+        self.diag.event("validacion", sha=sha, corregidos=[k for k, v in clean.items()
+                        if extract.compare_key(k, v) != extract.compare_key(k, snapshot.get(k))])
+        if background:  # la web no espera: aprender crece con el número de validaciones
+            threading.Thread(target=self.learn, daemon=True).start()
+            return []
+        return self.learn()
+
+    @staticmethod
+    def _clean_items(items):
+        """Líneas de detalle confirmadas por el revisor; la descripción se guarda tal cual la escribió."""
+        if items is None:
+            return None
+        if not isinstance(items, list) or len(items) > 500:
+            raise ValueError("Ítems no válidos")
+        out = []
+        for i in items:
+            if not isinstance(i, dict):
+                raise ValueError("Ítems no válidos")
+            row = {k: (None if i.get(k) is None else str(i[k])) for k in ("cantidad", "unidad", "descripcion", "valor_unitario", "importe")}
+            if any(v is not None and len(v) > 5000 for v in row.values()):
+                raise ValueError("Una descripción supera 5000 caracteres; no se recorta en silencio")
+            out.append(row)
+        return out
+
+    def delete(self, sha=None):
+        shas = [sha] if sha else [r[0] for r in self.q("SELECT sha FROM docs")]
+        for s in shas:
+            if not self.q("SELECT 1 FROM docs WHERE sha=?", (s,)):
+                continue
+            for table in ("docs", "results", "marks", "validations"):
+                self.q(f"DELETE FROM {table} WHERE sha=?", (s,))
+            (self.dir / "files" / s).unlink(missing_ok=True)
+            self.page_cache.pop(s, None)
+            self.diag.forget(s)
+        if sha is None:
+            self.diag.forget()
+        else:
+            self.refresh_report()
+
+    def wait(self):
+        self.queue.join()

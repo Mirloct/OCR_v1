@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="token" content="__TOKEN__">
+<title>Factura OCR local</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Factura OCR <span>local · nada sale de esta PC</span></h1>
+  <nav>
+    <button data-tab="ingesta" class="on">1 · Cargar y procesar</button>
+    <button data-tab="revision">2 · Validar</button>
+    <button data-tab="modelos">3 · Modelos</button>
+    <button data-tab="resumen">4 · Resumen</button>
+    <button data-tab="diagnostico">5 · Diagnóstico</button>
+  </nav>
+</header>
+<div id="progress" hidden><div class="bar"><i id="bar"></i></div><span id="ptext"></span><button id="cancel" class="ghost">Cancelar</button></div>
+<main>
+  <section id="tab-ingesta">
+    <div id="drop" class="card drop">
+      <p><b>Arrastra facturas aquí</b> (una o un lote)</p>
+      <p class="muted">PDF · PNG/JPG/TIFF/WEBP · XML SUNAT · Excel/CSV · Word · ZIP · correo .eml. El tipo se detecta por el contenido.</p>
+      <label class="btn">Elegir archivos<input id="files" type="file" multiple hidden></label>
+      <label class="btn ghost">Elegir carpeta<input id="folder" type="file" webkitdirectory hidden></label>
+    </div>
+    <div class="card">
+      <h2>Motores</h2>
+      <p class="muted">Siempre se usan todos los disponibles. «Procesar pendientes» solo lee lo nuevo, lo fallido y lo desactualizado.</p>
+      <div id="engines" class="engines"></div>
+      <div class="row">
+        <button id="run" class="btn">Procesar pendientes</button>
+        <label><input type="checkbox" id="force"> reprocesar todo</label>
+        <label><input type="checkbox" id="auto" checked> procesar al cargar</label>
+      </div>
+    </div>
+    <div id="kpis" class="kpis"></div>
+    <div class="card">
+      <div class="row spread">
+        <h2>Documentos</h2>
+        <div class="row">
+          <a class="btn" data-export="xlsx">Excel consolidado</a>
+          <a class="btn ghost" data-export="csv">CSV</a>
+          <button id="purge" class="btn danger">Borrar todo</button>
+        </div>
+      </div>
+      <div class="scroll"><table id="docs"></table></div>
+    </div>
+  </section>
+
+  <section id="tab-revision" hidden>
+    <div class="row toolbar">
+      <button id="prev" class="btn ghost">‹</button>
+      <select id="pick"></select>
+      <button id="next" class="btn ghost">›</button>
+      <label>Revisor <input id="reviewer" size="12"></label>
+      <label title="Oculta qué motor propuso cada valor y no prellena: reduce el sesgo de aceptar lo sugerido">
+        <input type="checkbox" id="blind"> revisión ciega</label>
+    </div>
+    <div class="split">
+      <div class="card viewer">
+        <div class="row"><span id="pageinfo" class="muted"></span><button id="pprev" class="btn ghost">página ‹</button>
+          <button id="pnext" class="btn ghost">página ›</button><button id="zoom" class="btn ghost">zoom</button></div>
+        <div id="canvas"><div id="stage"><img id="img" alt="Documento original"><div id="hl"></div></div><pre id="astext" hidden></pre></div>
+      </div>
+      <div class="card">
+        <div id="issues"></div>
+        <p class="muted">Haz clic en la propuesta correcta o escribe el valor. Vacío = el campo no existe en el documento.</p>
+        <div class="scroll"><table id="fields"></table></div>
+        <label>Nota <input id="note" class="wide"></label>
+        <div class="row">
+          <button id="save" class="btn">Guardar validación y seguir</button>
+          <button id="rerun" class="btn ghost">Reprocesar este</button>
+          <button id="remove" class="btn danger">Quitar documento</button>
+          <span id="saved" class="muted"></span>
+        </div>
+        <details open><summary>Descripción y cuotas</summary><p class="muted">La descripción se guarda tal cual la escribas aquí; si la dejas como está, se exporta igual que se leyó de la factura.</p><div class="scroll"><table id="items"></table></div></details>
+        <details><summary>Transcripción por motor</summary><select id="tpick"></select><pre id="transcript"></pre></details>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-modelos" hidden>
+    <div class="card" id="champion"></div>
+    <div class="card"><h2>Ranking con tus validaciones</h2><div class="scroll"><table id="ranking"></table></div>
+      <p class="muted">Exactitud = campos que coinciden con tu valor validado. «Límite 95 %» es el piso estadístico (Wilson): con pocos documentos es bajo a propósito. «Comité» se mide con lo que predijo antes de que corrigieras.</p>
+      <a class="btn ghost" data-export="json">Exportar feedback (JSON)</a></div>
+    <div class="card"><h2>Mejor motor por campo</h2><div class="scroll"><table id="byfield"></table></div></div>
+  </section>
+
+  <section id="tab-resumen" hidden>
+    <div class="card">
+      <h2>Resumen del lote</h2>
+      <p class="muted">Cada factura cuenta una vez: si el mismo RUC y número vienen en dos archivos, solo se suma el primero. Soles y dólares van por separado. El Excel consolidado trae esta misma información en la hoja «Resumen», con gráficos.</p>
+      <div id="rkpis" class="kpis"></div>
+    </div>
+    <div class="card"><h2>Monto por mes de emisión</h2><div id="gmes"></div></div>
+    <div class="card"><h2>Principales emisores</h2><div id="gemi"></div></div>
+    <div class="card"><h2>Estado de revisión</h2><div id="gest"></div></div>
+    <div class="card"><h2>Calidad de lectura en campos críticos</h2><p class="muted">Cuántos campos críticos (número, RUC, fecha, moneda, total) coincidieron entre motores y cuántos piden tu revisión.</p><div id="glec"></div></div>
+  </section>
+
+  <section id="tab-diagnostico" hidden>
+    <div class="card">
+      <h2>Registro de lo procesado</h2>
+      <p>Cada corrida guarda logs, una copia de los archivos, las páginas tal como las ve el OCR y la lectura completa de cada motor en <code id="datadir"></code></p>
+      <div class="row">
+        <a class="btn" data-export="diagnostico_anonimo.zip">Paquete anónimo (zip)</a>
+        <a class="btn danger" id="fullzip" data-export="diagnostico_completo.zip">Paquete completo, con facturas</a>
+      </div>
+      <p class="muted">El anónimo no lleva archivos, nombres ni valores; el texto va enmascarado (solo quedan palabras genéricas como «Fecha» o «Total»). Revísalo antes de compartirlo. El completo contiene todo.</p>
+    </div>
+    <div class="card"><h2>Causa raíz de los errores</h2><p class="muted" id="rcainfo"></p><div class="scroll"><table id="rca"></table></div></div>
+    <div class="card"><h2>Reglas aprendidas de tus validaciones</h2>
+      <p class="muted">Una etiqueta nueva solo se adopta si corrige al menos 2 documentos y no empeora ningún campo de los validados. Se aplica a lo que proceses o reproceses sin validar.</p>
+      <button id="learn" class="btn ghost">Buscar mejoras ahora</button><div class="scroll"><table id="rules"></table></div></div>
+  </section>
+</main>
+<div id="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

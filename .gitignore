@@ -1,0 +1,19 @@
+# Datos y facturas reales: nunca al repositorio
+data/
+facturas/
+samples/
+samples_verdad.json
+*.db
+*.sqlite
+reporte_rca.md
+reglas_aprendidas.json
+facturas_consolidado.xlsx
+# Entorno y cachés
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Sistema
+.DS_Store
+Thumbs.db

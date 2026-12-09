@@ -1,0 +1,487 @@
+"""Pruebas. Ejecutar: python -m unittest discover -s tests -v"""
+import io
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_samples  # noqa: E402
+from openpyxl import load_workbook  # noqa: E402
+
+from app import engines, ensemble, export, extract, ingest, server, stats  # noqa: E402
+from app.core import Core  # noqa: E402
+
+OFFLINE = {}  # configuración por defecto: sin programas externos
+
+
+class Units(unittest.TestCase):
+    def test_amounts(self):
+        for raw, want in [("S/ 1,180.00", "1180.00"), ("1.180,00", "1180.00"), ("1180", "1180.00"),
+                          ("US$ 12.5", "12.50"), ("1,180", "1180.00"), ("S/31.982.34", "31982.34"), ("1,180,00", "1180.00"), ("12,5", "12.50"), ("abc", None), ("1.2.3", None)]:
+            self.assertEqual(extract.parse_amount(raw), want, raw)
+
+    def test_dates_and_ids(self):
+        self.assertEqual(extract.parse_date("12/11/2026"), "2026-11-12")
+        self.assertEqual(extract.parse_date("5 de setiembre de 2026"), "2026-09-05")
+        self.assertIsNone(extract.parse_date("31/02/2026"))
+        self.assertEqual(extract.normalize("numero", "EOO1 - 000245"), "E001-245")
+        self.assertTrue(extract.valid_ruc(make_samples.ruc("2012345678")))
+        self.assertFalse(extract.valid_ruc("20123456789" if make_samples.ruc("2012345678")[-1] != "9" else "20123456780"))
+
+    def test_detection_ignores_extension(self):
+        name, data, _ = make_samples.build()[0]
+        self.assertEqual(ingest.detect("mal_nombre.pdf", data), "image")
+        self.assertRaises(ingest.IngestError, ingest.detect, "x.pdf", b"MZ\x90\x00basura")
+
+    def test_zip_skips_cdr_and_limits(self):
+        zname, data, _ = make_samples.build()[-1]
+        out = ingest.expand(zname, data)
+        self.assertEqual([o[2] for o in out], ["xml"])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for i in range(ingest.MAX_ZIP_ENTRIES + 1):
+                z.writestr(f"{i}.txt", "x")
+        self.assertIn("demasiadas", ingest.expand("bomba.zip", buf.getvalue())[0][3])
+
+    def test_listing_splits_per_row(self):
+        data = "Numero;RUC Proveedor;Fecha;Total\nE001-1;20123456786;12/11/2026;1.180,00\nF001-2;20123456786;13/11/2026;10,00\n".encode()
+        out = ingest.expand("lista.csv", data)
+        self.assertEqual([o[2] for o in out], ["fila", "fila"])
+        res = engines.execute(engines.TableEngine(), "fila", out[0][1], [])
+        self.assertEqual((res["fields"]["total"], res["fields"]["fecha_emision"]), ("1180.00", "2026-11-12"))
+        self.assertEqual([o[2] for o in ingest.expand("f.xlsx", make_samples.excel(make_samples.invoice(1)))], ["xlsx"])
+
+    def test_sunat_portal_layout(self):
+        """Disposición del portal SUNAT con detracción e ICBPER (datos ficticios)."""
+        emisor, cliente = make_samples.ruc("1012345678"), make_samples.ruc("2055555555")
+        rows = [["PEREZ PRUEBA ANA", "FACTURA ELECTRONICA"], ["JR. LOS EJEMPLOS 137 URB. DEMO INT. 103", f"RUC: {emisor}"],
+                ["BRENA - LIMA - LIMA", "E001-1"], ["Fecha de Emision", ": 26/06/2024"],
+                ["Señor(es)", ": BANCO FICTICIO"], ["RUC", f": {cliente}"],
+                ["Cantidad", "Unidad Medida", "Descripcion", "Valor Unitario", "ICBPER"],
+                ["1.00", "UNIDAD", "SERVICIO DE PRUEBA", "1000.00", "0.00"], ["Importe Total :", "S/ 1,180.00"],
+                ["Porcentaje de detraccion:", "12.00", "Monto detraccion:", "S/ 142.00"]]
+        segs = [{"t": t, "p": 1, "x0": i / 6, "x1": (i + .9) / 6, "y0": r / 20, "y1": (r + .7) / 20}
+                for r, row in enumerate(rows) for i, t in enumerate(row)]
+        f, _, items, _ = extract.parse_fields(segs)
+        self.assertEqual(f["detraccion"], "142.00")
+        self.assertEqual(f["direccion_emisor"], "JR. LOS EJEMPLOS 137 URB. DEMO INT. 103 BRENA - LIMA - LIMA")
+        self.assertEqual((f["ruc_emisor"], f["ruc_receptor"]), (emisor, cliente))
+        self.assertEqual((items[0]["valor_unitario"], items[0]["importe"]), ("1000.00", None))
+        without = [s for s in segs if emisor not in s["t"]]  # si no se lee el RUC del emisor, queda vacío
+        self.assertIsNone(extract.parse_fields(without)[0]["ruc_emisor"])
+        unlabeled = [s for s in without if s["t"] not in ("Señor(es)", "RUC")]
+        self.assertIsNone(extract.parse_fields(unlabeled)[0]["ruc_emisor"])
+
+    def test_free_operations_row_is_not_subtotal(self):
+        segs = [{"t": t, "p": 1, "x0": 0, "x1": 1, "y0": i / 9, "y1": (i + .7) / 9} for i, t in enumerate(
+            ["Valor de Venta de Operaciones Gratuitas : S/ 0.00", "Valor Venta : S/ 100.00", "IGV : S/ 18.00"])]
+        self.assertEqual(extract.parse_fields(segs)[0]["subtotal"], "100.00")
+        self.assertIsNone(extract.parse_fields(segs[:1])[0]["subtotal"])
+        unread = [{"t": t, "p": 1, "x0": 0, "x1": 1, "y0": i / 9, "y1": (i + .7) / 9}
+                  for i, t in enumerate(["Valor Venta :", "ISC : S/ 0.00"])]
+        self.assertIsNone(extract.parse_fields(unread)[0]["subtotal"])
+
+    def test_sectioned_report_layout(self):
+        """«Reporte de comprobante electrónico»: emisor y cliente repiten etiquetas (datos ficticios)."""
+        emisor, cliente = make_samples.ruc("2011111111"), make_samples.ruc("2055555555")
+        rows = [["REPORTE DE COMPROBANTE ELECTRONICO"], ["DATOS DEL COMPROBANTE:"],
+                ["TIPO DE COMPROBANTE : Facura", "NUMERO:FQQ1-00000123"],
+                ["FECHA DE EMISION : 2026-11-O5 MONEDA : SOLES"], ["DATOS DEL EMISOR:"], [f"RUC :{emisor}"],
+                ["RAZON SOCIAL : PROVEEDOR FICTICIO S.A."], ["DOMICILIO FISCAL : AV. DEMO NRO. 100 - LIMA, , ,"],
+                ["DATOS DEL CLIENTE:"], ["TIPODEDOCUMENTO : RUC"], [f"NUMERO DE DOCUMENTO : {cliente}"],
+                ["RAZON SOCIAL : CLIENTE FICTICIO S.A."], ["DETALLE:"],
+                ["Cant.", "U.M.", "Descripcion", "Valor Unit.", "Precio Unit.", "Valor V.", "ICBPER"],
+                ["2.00", "UNIDAD", "SERVICIO DE PRUEBA", "50.00", "59.00", "100.00", "0.00"],
+                ["Descuento Global *", "S/"], ["Total valor venta gravado", "S/ 100.00"],
+                ["Total valor venta exonerado", "S/ 20.00"], ["Total valor venta gratuito", "S/ 7.00"],
+                ["Sumatoria IGV", "S/ 18.00"], ["Importe total", "S/ 138.00"]]
+        segs = [{"t": t, "p": 1, "x0": i / 8, "x1": (i + .9) / 8, "y0": r / 30, "y1": (r + .7) / 30}
+                for r, row in enumerate(rows) for i, t in enumerate(row)]
+        f, _, items, _ = extract.parse_fields(segs)
+        self.assertEqual((f["tipo_documento"], f["numero"], f["fecha_emision"]), ("Factura", "F001-123", "2026-11-05"))
+        self.assertEqual((f["ruc_emisor"], f["ruc_receptor"]), (emisor, cliente))
+        self.assertEqual((f["emisor"], f["receptor"]), ("PROVEEDOR FICTICIO S.A.", "CLIENTE FICTICIO S.A."))
+        self.assertEqual(f["direccion_emisor"], "AV. DEMO NRO. 100 - LIMA")
+        self.assertEqual((f["subtotal"], f["igv"], f["total"]), ("120.00", "18.00", "138.00"))
+        self.assertEqual([(i["valor_unitario"], i["importe"]) for i in items], [("50.00", "100.00")])
+        self.assertNotIn("Descuento", items[0]["descripcion"])
+        # si no se lee el documento del cliente, no se rellena con el RUC del emisor
+        g = extract.parse_fields([s for s in segs if cliente not in s["t"]])[0]
+        self.assertEqual((g["ruc_emisor"], g["ruc_receptor"]), (emisor, None))
+
+    def test_description_is_kept_as_written(self):
+        """La glosa de «Descripción» es input del usuario: no se recorta ni se normaliza."""
+        def run(header, row, extra=()):
+            rows = [["Importe Total :", "S/ 118.00"], header, row, *extra, ["Sub Total Ventas", "S/ 100.00"]]
+            segs = [{"t": t, "p": 1, "x0": i / 8, "x1": (i + .9) / 8, "y0": r / 20, "y1": (r + .7) / 20}
+                    for r, rw in enumerate(rows) for i, t in enumerate(rw)]
+            return extract.parse_fields(segs)[2]
+        # sin columna de unidad, «SERVICIO DE …» conserva su primera palabra
+        sin = run(["Cant.", "Descripcion", "Valor Unit.", "Precio Unit.", "Valor V."],
+                  ["1.00", "SERVICIO DE Asesoría Mensual", "100.00", "118.00", "100.00"])
+        self.assertEqual(sin[0]["descripcion"], "SERVICIO DE Asesoría Mensual")
+        # con columna de unidad, la unidad se separa y la descripción queda igual
+        con = run(["Cant.", "U.M.", "Descripcion", "Valor Unit.", "Precio Unit.", "Valor V."],
+                  ["1.00", "UNIDAD", "SERVICIO DE Asesoría Mensual", "100.00", "118.00", "100.00"])
+        self.assertEqual((con[0]["unidad"], con[0]["descripcion"]), ("UNIDAD", "SERVICIO DE Asesoría Mensual"))
+        # un renglón de continuación se agrega como renglón, no se pega
+        multi = run(["Cant.", "Descripcion", "Valor Unit.", "Precio Unit.", "Valor V."],
+                    ["1.00", "ALQUILER DE EQUIPO", "100.00", "118.00", "100.00"], [["SEGUN CONTRATO MARCO"]])
+        self.assertEqual(multi[0]["descripcion"], "ALQUILER DE EQUIPO\nSEGUN CONTRATO MARCO")
+        # la columna de unidad no existe pero el código sí viene: se separa; una palabra común no
+        cod = run(["Cant.", "Descripcion", "Valor Unit.", "Precio Unit.", "Valor V."],
+                  ["3.00", "NIU CABLE UTP CAT6", "10.00", "11.80", "30.00"])
+        self.assertEqual((cod[0]["unidad"], cod[0]["descripcion"]), ("NIU", "CABLE UTP CAT6"))
+
+    def test_xxe_rejected(self):
+        bad = b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><Invoice>&e;</Invoice>'
+        self.assertRaises(Exception, extract.parse_xml, bad)
+
+    def test_only_loopback(self):
+        engines.require_loopback("http://127.0.0.1:11434")
+        for url in ("http://8.8.8.8/v1", "https://127.0.0.1", "http://192.168.1.10:8000"):
+            self.assertRaises(PermissionError, engines.require_loopback, url)
+
+    def test_model_json_with_fences(self):
+        obj = engines.parse_model_json('<think>..</think>```json\n{"total": "S/ 10.00"}\n```')
+        self.assertEqual(engines.structured_from_json([obj], [""])["fields"]["total"], "10.00")
+
+    def test_vote_family_and_arithmetic(self):
+        meta = {"a": {"family": "f1", "prior": .7}, "a2": {"family": "f1", "prior": .7},
+                "b": {"family": "f2", "prior": .7}, "c": {"family": "f3", "prior": .7}}
+        res = lambda **kw: {"fields": {**extract.empty(), **kw}}
+        v = ensemble.vote({"a": res(numero="E001-1"), "a2": res(numero="E001-1"), "b": res(numero="E001-7"),
+                           "c": res(numero="E001-7")}, meta, {})
+        self.assertEqual(v["numero"]["value"], "E001-7")  # dos familias vencen a una repetida
+        v = ensemble.vote({"a": res(subtotal="100.00", igv="18.00", total="178.00"),
+                           "b": res(subtotal="100.00", igv="18.00", total="178.00"),
+                           "c": res(total="118.00")}, meta, {})
+        self.assertEqual(v["total"]["value"], "118.00")
+        self.assertEqual(v["total"]["level"], "aritmetica")
+
+    def test_feedback_changes_winner(self):
+        meta = {"a": {"family": "a", "prior": .8}, "b": {"family": "b", "prior": .5}}
+        res = {"a": {"fields": {**extract.empty(), "numero": "E001-1"}}, "b": {"fields": {**extract.empty(), "numero": "E001-2"}}}
+        self.assertEqual(ensemble.vote(res, meta, {})["numero"]["value"], "E001-1")
+        docs = [{"truth": {"numero": "E001-2"}, "results": res} for _ in range(25)]
+        stats, table = ensemble.leaderboard(docs)
+        self.assertEqual(ensemble.vote(res, meta, stats)["numero"]["value"], "E001-2")
+        self.assertEqual(ensemble.champion(table, 25)["engine"], "b")
+        self.assertEqual(ensemble.champion(table, 25)["status"], "champion")
+        self.assertEqual(ensemble.champion(ensemble.leaderboard(docs[:3])[1], 3)["status"], "provisional")
+
+
+class Diagnostico(unittest.TestCase):
+    """Bitácora, copias, causa raíz, aprendizaje con control y borrado."""
+
+    def test_full_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            try:
+                self._cycle(core, Path(tmp))
+            finally:
+                core.diag.close()
+                core.db.close()
+
+    def _cycle(self, core, root):
+        def invoice(i, total):  # etiqueta que las reglas base no conocen
+            ruc = make_samples.ruc("2012345678")
+            return (f"EMPRESA FICTICIA S.A.C.\nFACTURA ELECTRONICA\nRUC: {ruc}\nE001-{i}\nFecha de Emision: 01/02/2026\n"
+                    f"Moneda: SOLES\nForma de pago: Contado\nValor a cancelar: S/ {total}\n").encode()
+        shas = [core.add(f"cliente_secreto_{i}.txt", invoice(i, f"{i}18.00"))[0]["sha"] for i in (1, 2, 3)]
+        core.enqueue(shas[:2])
+        core.wait()
+        self.assertIsNone(core.document(shas[0])["ensemble"]["total"]["value"])
+        for i, sha in enumerate(shas[:2], 1):
+            truth = {k: v["value"] for k, v in core.document(sha)["ensemble"].items()}
+            added = core.validate(sha, {**truth, "total": f"{i}18.00"}, {}, "t")
+        self.assertEqual([r["campo"] for r in added], ["total"])
+        self.assertIn("regla_no_extrajo", [r["causa"] for r in core.analysis()["resumen"]])
+        core.enqueue([shas[2]])
+        core.wait()
+        self.assertEqual(core.document(shas[2])["ensemble"]["total"]["value"], "318.00")
+        self.assertTrue((root / "copias" / shas[0] / "original.txt").exists())
+        self.assertTrue(list(root.glob("runs/*/run.json")))
+        self.assertIn("regla_no_extrajo", (root / "reporte_rca.md").read_text(encoding="utf-8"))
+        anon = zipfile.ZipFile(io.BytesIO(core.diag.bundle(core.analysis(), False)))
+        content = b"".join(anon.read(n) for n in anon.namelist())
+        for secret in (b"cliente_secreto", b"FICTICIA", b"118.00", shas[0].encode()):
+            self.assertNotIn(secret, content)
+        self.assertTrue([n for n in anon.namelist() if n.startswith("documentos/")])
+        self.assertIn(b"Fecha de Emision", content)  # el esqueleto conserva las etiquetas genéricas
+        self.assertNotIn(b"cliente_secreto", (root / "logs" / "app.log").read_bytes())
+        full = zipfile.ZipFile(io.BytesIO(core.diag.bundle(core.analysis(), True)))
+        self.assertTrue(any(n.endswith("original.txt") for n in full.namelist()))
+        core.delete(shas[0])
+        self.assertFalse((root / "copias" / shas[0]).exists())
+        core.delete()
+        for name in ("copias", "runs", "logs", "reglas_aprendidas.json"):
+            self.assertFalse((root / name).exists(), name)
+
+    def test_backfills_older_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            sha = core.add("a.png", make_samples.build()[0][1])[0]["sha"]
+            core.diag.forget()  # como si se hubiera cargado con la versión anterior
+            core.db.close()
+            again = Core(tmp, OFFLINE)
+            try:
+                self.assertTrue((Path(tmp) / "copias" / sha / "original.png").exists())
+            finally:
+                again.diag.close()
+                again.db.close()
+
+    def test_image_copy_and_quality(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            try:
+                sha = core.add("limpia.png", make_samples.build()[0][1])[0]["sha"]
+                folder = Path(tmp) / "copias" / sha
+                self.assertTrue((folder / "original.png").exists() and (folder / "pagina_1.png").exists())
+                self.assertIn("nitidez", json.loads((folder / "info.json").read_text())["calidad"][0])
+                core.enqueue([sha], ["ppocr_v6"])
+                core.wait()
+                self.assertTrue(core.diag.reading(sha, "ppocr_v6")["resultado"]["segments"])
+                self.assertNotIn("segments", core.document(sha)["results"]["ppocr_v6"])
+            finally:
+                core.diag.close()
+                core.db.close()
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    """Doble de la API de Ollama: valida el contrato sin descargar modelos."""
+    def log_message(self, *a):
+        pass
+
+    def reply(self, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply({"models": [{"name": "qwen-fake:2b"}, {"name": "big:cloud"}, {"name": "texto:1b"}]})
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/show":
+            return self.reply({"capabilities": ["completion"] + ([] if req["model"].startswith("texto") else ["vision"])})
+        assert req["messages"][0]["images"] and req["format"]["type"] == "object"
+        self.reply({"message": {"content": json.dumps({"numero": "E001-100", "total": "S/ 5.00", "items": [], "cuotas": []})}})
+
+
+class Ollama(unittest.TestCase):
+    def test_discovery_and_run(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}"
+            names, _ = engines.discover_ollama(url)
+            self.assertEqual(names, ["qwen-fake:2b"])  # excluye nube y modelos sin visión
+            e = engines.VlmEngine({"model": names[0], "url": url})
+            pages = ingest.load_pages("image", make_samples.build()[0][1])
+            out = engines.execute(e, "image", b"", pages)
+            self.assertEqual(out["fields"]["total"], "5.00")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class EndToEnd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.core = Core(cls.tmp.name, OFFLINE)
+        cls.samples = make_samples.build()
+        cls.shas = {}
+        for name, data, truth in cls.samples:
+            for a in cls.core.add(name, data):
+                assert not a.get("error"), a
+                cls.shas[name] = (a["sha"], truth)
+        cls.core.enqueue()
+        cls.core.wait()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.core.diag.close()
+        cls.core.db.close()
+        cls.tmp.cleanup()
+
+    def test_accuracy_on_synthetic(self):
+        wrong, total = [], 0
+        for name, (sha, truth) in self.shas.items():
+            voted = self.core.document(sha)["ensemble"]
+            self.assertTrue(voted, name)
+            for k in extract.CRITICAL + ["subtotal", "igv", "emisor", "receptor"]:
+                total += 1
+                got = voted[k]["value"]
+                if extract.compare_key(k, got) != extract.compare_key(k, truth[k]):
+                    wrong.append((name, k, got, truth[k]))
+        print(f"\n  comité en sintéticos: {total - len(wrong)}/{total} campos")
+        for w in wrong:
+            print("   fallo:", w)
+        self.assertGreaterEqual((total - len(wrong)) / total, 0.95)
+
+    def test_copies_stats_and_description(self):
+        """Repetida = mismo RUC+número en otro archivo; cuenta una vez; la glosa validada se exporta tal cual."""
+        base = make_samples.render(self.shas["limpia.png"][1]).convert("L")
+        copy = self.core.add("copia_de_limpia.png", make_samples.png(base))[0]["sha"]
+        try:
+            self.core.enqueue([copy])
+            self.core.wait()
+            rows = {r["sha"]: r for r in self.core.summary()[0]}
+            orig = rows[self.shas["limpia.png"][0]]
+            self.assertEqual((orig["is_copy"], rows[copy]["is_copy"]), (False, True))
+            self.assertEqual(rows[copy]["repeated_with"], ["limpia.png"])
+            self.assertIn("ASESORIA", extract.fold(orig["descripcion"]))
+            glosa = "Servicio de asesoría\n  mensual (contrato =1+1) ñandú"
+            self.core.validate(copy, self.shas["limpia.png"][1], {}, "t", items=[
+                {"cantidad": "1.00", "unidad": None, "descripcion": glosa, "valor_unitario": "10.00", "importe": "10.00"}])
+            self.assertEqual(self.core.document(copy)["items"][0]["descripcion"], glosa)
+            data = export.xlsx(self.core)
+            wb = load_workbook(io.BytesIO(data))
+            self.assertEqual(wb.sheetnames[0], "Resumen")
+            self.assertTrue(any(n.startswith("xl/charts/chart") for n in zipfile.ZipFile(io.BytesIO(data)).namelist()))
+            detalle = [r for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "copia_de_limpia.png"]
+            self.assertEqual(detalle[0][5], glosa)
+            head = [c.value for c in wb["Facturas"][1]]
+            fila = next(r for r in wb["Facturas"].iter_rows(values_only=True) if r[0] == "copia_de_limpia.png")
+            self.assertEqual(fila[head.index("descripcion")], glosa)
+            self.assertEqual(fila[head.index("repetida_con")], "limpia.png")
+            self.assertFalse([c for ws in wb for row in ws.iter_rows() for c in row if c.data_type == "f"])
+            st = stats.compute(export._docs(self.core)[0])
+            self.assertEqual(st["copias_excluidas"], 1)
+            self.assertEqual(st["facturas_unicas"], st["documentos"] - 1)
+            self.assertEqual(sum(m["facturas"] for m in st["monedas"]) + st["sin_total"],
+                             st["facturas_unicas"] - st["estado"]["No se pudo leer"] - st["estado"]["Sin leer"])
+        finally:
+            self.core.delete(copy)
+
+    def test_red_team_items_stats_export(self):
+        sha, truth = self.shas["limpia.png"]
+        before = self.core.validation(sha)
+        for bad in ("texto", [1], [{"descripcion": "x" * 5001}], [{}] * 501):
+            with self.assertRaises(ValueError):
+                self.core.validate(sha, truth, {}, "t", items=bad)
+        self.assertEqual(self.core.validation(sha), before)  # un rechazo no guarda nada
+        evil = ["=cmd|' /C calc'!A0", "+1+1", "@SUM(1)", "-2+3", "<script>alert(1)</script>"]
+        copy = self.core.add("evil.png", make_samples.png(make_samples.render(truth).convert("L").rotate(0.1)))[0]["sha"]
+        try:
+            self.core.enqueue([copy])
+            self.core.wait()
+            self.core.validate(copy, {**truth, "emisor": "=1+1", "receptor": "@x"}, {}, "t",
+                               items=[{"descripcion": e, "importe": "1.00"} for e in evil])
+            wb = load_workbook(io.BytesIO(export.xlsx(self.core)))
+            self.assertFalse([c for ws in wb for row in ws.iter_rows() for c in row if c.data_type == "f"])
+            got = [r[5] for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "evil.png"]
+            self.assertEqual(got, evil)  # tal cual, aunque parezca fórmula
+            csv = export.csv_bytes(self.core).decode("utf-8-sig")
+            self.assertNotIn("\n=cmd", csv)
+            self.assertIn("'=cmd", csv)
+        finally:
+            self.core.delete(copy)
+
+    def test_empty_workspace_exports_and_stats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Core(tmp, OFFLINE)
+            try:
+                st = stats.compute(export._docs(empty)[0])
+                self.assertEqual((st["documentos"], st["monedas"], st["top_emisores"]), (0, [], []))
+                wb = load_workbook(io.BytesIO(export.xlsx(empty)))
+                self.assertEqual(wb.sheetnames[0], "Resumen")
+                json.dumps(st, allow_nan=False)
+            finally:
+                empty.diag.close()
+                empty.db.close()
+
+    def test_rotations_per_engine(self):
+        truth = make_samples.invoice(2)
+        base = make_samples.render(truth)
+        for angle in (90, 180, 270):
+            pages = [{"image": base.rotate(angle, expand=True), "native": []}]
+            out = engines.execute(self.core.registry["ppocr_v6"], "image", b"", pages)["fields"]
+            for k in ("emisor", "receptor", "fecha_emision", "total", "numero"):
+                self.assertEqual(extract.compare_key(k, out[k]), extract.compare_key(k, truth[k]), (angle, k, out[k]))
+
+    def test_validate_rank_export_delete(self):
+        sha, truth = self.shas["limpia.png"]
+        self.assertRaises(ValueError, self.core.validate, sha, {"total": "no es número"}, {}, "t")
+        self.core.validate(sha, {**truth, "emisor": "=HYPERLINK(1)"}, {"total": "ppocr_v6"}, "tester")
+        _, ranking = self.core.ranking()
+        self.assertEqual(ranking["validated_docs"], 1)
+        self.assertIn("comite", [r["engine"] for r in ranking["table"]])
+        wb = load_workbook(io.BytesIO(export.xlsx(self.core)))
+        self.assertFalse([c for ws in wb for row in ws.iter_rows() for c in row if c.data_type == "f"])
+        self.assertIn(b"'=HYPERLINK", export.csv_bytes(self.core))
+
+    def test_already_mapped_is_not_reprocessed(self):
+        sha = self.shas["limpia.png"][0]
+        name, data, _ = next(s for s in self.samples if s[0] == "limpia.png")
+        self.assertTrue(self.core.add("otro_nombre.png", data)[0]["duplicate"])
+        self.core.enqueue()
+        self.core.wait()
+        self.assertEqual(self.core.enqueue(), 0)
+        other = self.shas[next(n for n in self.shas if n.endswith(".png") and n != "limpia.png")][0]
+        mapping = lambda s: next(r["mapping"] for r in self.core.summary()[0] if r["sha"] == s)
+        self.assertEqual(mapping(other), "al día")
+        old, self.core.code = self.core.code, self.core.code + b"# cambio de reglas"
+        try:
+            self.assertEqual(mapping(other), "desactualizado")
+            validated = self.core.validation(sha)
+            if not validated:
+                self.core.validate(sha, self.shas["limpia.png"][1], {}, "t")
+            self.assertEqual(self.core.pending([sha]), {})  # lo validado no se relee solo
+            self.assertTrue(self.core.pending([other]))
+        finally:
+            self.core.code = old
+        self.assertEqual(self.core.pending(), {})
+        self.assertGreater(self.core.enqueue([other], force=True), 0)
+        self.core.wait()
+
+    def test_bad_file_does_not_break_batch(self):
+        out = self.core.add("roto.pdf", b"%PDF-1.7 basura")
+        self.assertTrue(out[0]["error"])
+        self.core.enqueue()
+        self.core.wait()
+        self.core.delete(out[0]["sha"])
+
+    def test_http_security(self):
+        srv = server.serve(self.core, 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            page = opener.open(base + "/").read().decode()
+            token = page.split('name="token" content="')[1].split('"')[0]
+            for headers in ({}, {"X-Token": token, "Host": "malicioso.example"}):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    opener.open(urllib.request.Request(base + "/api/state", headers=headers))
+                self.assertEqual(ctx.exception.code, 403)
+                ctx.exception.close()
+            ok = json.loads(opener.open(urllib.request.Request(base + "/api/state", headers={"X-Token": token})).read())
+            self.assertGreaterEqual(len(ok["docs"]), len(self.shas))
+            st = json.loads(opener.open(urllib.request.Request(base + "/api/stats", headers={"X-Token": token})).read())
+            self.assertEqual(st["documentos"], len(ok["docs"]))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(urllib.request.Request(base + "/api/stats"))
+            self.assertEqual(ctx.exception.code, 403)
+            ctx.exception.close()
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open(base + f"/api/page/..%2f..%2fx/1?t={token}")
+            ctx.exception.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
