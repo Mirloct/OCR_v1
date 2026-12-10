@@ -326,7 +326,7 @@ class Core:
                 suggestions += [{"campo": "descripcion", "linea": n, **x}
                                 for x in glosa.suggest(i.get("descripcion"), known)]
             for k in ("emisor", "receptor", "direccion_emisor"):
-                suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known)]
+                suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known, nombre=True)]
         return {"sha": sha, "name": name, "kind": kind, "size": size, "pages": npages, "error": error,
                 "results": res, "errors": errors, "ensemble": voted, "issues": issues,
                 "items": items, "suggestions": suggestions, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],

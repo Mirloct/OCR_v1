@@ -61,14 +61,17 @@ def _fit(original, suggested):
     return suggested.upper() if original.isupper() else suggested.capitalize() if original[:1].isupper() else suggested
 
 
-def _joined(joined, extra):
-    """Palabra completa que corresponde a la unión de dos pedazos, o None."""
+def _joined(joined, extra, exacto=False):
+    """Palabra completa que corresponde a la unión de dos pedazos, o None.
+    `exacto`: solo si la unión es exactamente una palabra conocida (sin una letra de diferencia)."""
     f = _fold(joined)
     if f in _index:
         return _index[f][1]
     if f in EXTRA or f in extra:
         return f
-    if len(f) < 6:
+    if len(f) < 6 or _known(joined, extra):  # ya es una palabra válida («cuotas», «servicios»): nada que sugerir
+        return None
+    if exacto:
         return None
     best = None
     for c in _spell.candidates(f) or ():  # una letra de diferencia (distancia 1)
@@ -78,8 +81,10 @@ def _joined(joined, extra):
     return best
 
 
-def suggest(text, extra=()):
-    """[{texto, sugerencia, motivo}] para un texto. `extra`: palabras que la persona ya confirmó."""
+def suggest(text, extra=(), nombre=False):
+    """[{texto, sugerencia, motivo}] para un texto. `extra`: palabras que la persona ya confirmó.
+    `nombre`: razón social o dirección; se exige una unión exacta porque abundan siglas y nombres propios
+    («SELVA S.A.C.»)."""
     if not text or _load() is None:
         return []
     extra = {_fold(w) for w in extra}
@@ -102,10 +107,13 @@ def suggest(text, extra=()):
         if nxt and text[m.end():nxt.start()] == " " and "Ã" not in nxt.group(0):
             a, b = w, nxt.group(0)
             ka, kb = _known(a, extra), _known(b, extra)
+            if text[nxt.end():nxt.end() + 1] in ("/", ".") or text[m.start() - 1:m.start()] in ("/", "."):
+                i += 1  # «S/ 100», «S.A.C.»: soles y siglas, no palabras partidas
+                continue
             # al menos un pedazo desconocido; una palabra corta común («de», «la», «con»…) no se une,
             # salvo una letra suelta que completa exactamente una palabra («SERVICI O»)
             if (not ka or not kb) and len(a) + len(b) >= 5 and not (len(a) == 1 and len(b) == 1):
-                done = _joined(a + b, extra)
+                done = _joined(a + b, extra, exacto=nombre or min(len(a), len(b)) == 1)
                 short_known = (ka and len(a) <= 3) or (kb and len(b) <= 3)
                 exact = done is not None and _fold(done) == _fold(a + b)
                 if done and (not short_known or (exact and min(len(a), len(b)) == 1)):

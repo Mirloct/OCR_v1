@@ -161,6 +161,10 @@ class Units(unittest.TestCase):
         for ok in ("SERVICIOS DE ALQUILER DE EQUIPO", "CABLE UTP CAT6 X 3 M", "PROVEEDOR FICTICIO S.A.C. AV. LOS EJEMPLOS",
                    "LA CASA DE PAPEL", "SERVICIO DE LIMPIEZA - MES DE NOVIEMBRE 2026", "", None):
             self.assertEqual(glosa.suggest(ok), [], ok)
+        # siglas de razón social y plurales no son palabras partidas
+        for ok in ("SELVA S", "EXPRES S", "CUOTA S/ 100.00", "SELVA S.A.C.", "PAGO S/ 50"):
+            self.assertEqual(glosa.suggest(ok), [], ok)
+        self.assertEqual(glosa.suggest("COMERCIAL SELVA S A C", nombre=True), [])
         # lo que la persona ya confirmó no se vuelve a sugerir
         self.assertEqual(glosa.suggest("SERV CIO", extra=["SERV", "CIO"]), [])
 
