@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from . import stats
+from . import glosa, stats
 from .extract import FIELDS, MONEY
 
 BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
@@ -16,6 +16,19 @@ BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
 
 def _final(doc):
     return stats.final(doc), stats.estado(doc)
+
+
+def _avisos(doc):
+    """Palabras que el OCR probablemente cortó o dañó, con la corrección sugerida (el texto original no se toca)."""
+    nombre = {"descripcion": "descripción", "emisor": "emisor", "receptor": "receptor", "direccion_emisor": "dirección"}
+    return [f"Revisar {nombre[s['campo']]}{' línea %d' % (s['linea'] + 1) if 'linea' in s else ''}: «{s['texto']}» ¿{s['sugerencia']}?"
+            for s in doc.get("suggestions", [])]
+
+
+def _corregida(doc, linea, texto):
+    """La descripción con las sugerencias aplicadas, o vacío si no hay ninguna."""
+    sug = [x for x in doc.get("suggestions", []) if x["campo"] == "descripcion" and x["linea"] == linea]
+    return glosa.apply(texto or "", sug) if sug else None
 
 
 def _glosa(doc):
@@ -139,13 +152,14 @@ def xlsx(core):
     sheet("Facturas", ["archivo", "estado", "repetida_con"] + FIELDS + ["descripcion", "observaciones", "revisor", "sha256"],
           ([d["name"], "No se pudo leer" if d["error"] else _final(d)[1], "; ".join(with_.get(d["sha"], []))]
            + [_final(d)[0].get(k) for k in FIELDS] + [_glosa(d),
-           "; ".join([d["error"]] if d["error"] else d["issues"]),
+           "; ".join([d["error"]] if d["error"] else d["issues"] + _avisos(d)),
            (d["validation"] or {}).get("reviewer"), d["sha"]] for d in docs), MONEY, ("descripcion", "observaciones"))
-    sheet("Detalle", ["archivo", "numero", "linea", "cantidad", "unidad", "descripcion", "valor_unitario", "importe", "origen"],
+    sheet("Detalle", ["archivo", "numero", "linea", "cantidad", "unidad", "descripcion", "valor_unitario", "importe", "origen", "sugerencia"],
           ([d["name"], _final(d)[0].get("numero"), n, i.get("cantidad"), i.get("unidad"), i.get("descripcion"),
-            i.get("valor_unitario"), i.get("importe"), d["items_engine"]]
+            i.get("valor_unitario"), i.get("importe"), d["items_engine"],
+            _corregida(d, n - 1, i.get("descripcion"))]
            for d in docs for n, i in enumerate(d["items"], 1)),
-          ("valor_unitario", "importe"), ("descripcion",))
+          ("valor_unitario", "importe"), ("descripcion", "sugerencia"))
     sheet("Cuotas", ["archivo", "numero", "cuota", "fecha", "importe"],
           ([d["name"], _final(d)[0].get("numero"), c.get("numero"), c.get("fecha"), c.get("importe")]
            for d in docs for c in d["cuotas"]), ("importe",))

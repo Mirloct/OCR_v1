@@ -58,3 +58,5 @@ td.name{width:150px;font-weight:600}td.name .tag{display:block;width:max-content
 td.glosa{white-space:pre-wrap;min-width:260px}
 textarea.glosa{width:100%;min-height:42px;font:inherit;border:1px solid var(--line);border-radius:6px;padding:6px}
 td .rep{display:block;font-size:11px;color:var(--warn);margin-top:2px}
+#suggest{margin-bottom:8px}
+.sug{display:flex;gap:10px;align-items:center;justify-content:space-between;background:#eef6f9;border-radius:6px;padding:5px 10px;margin-bottom:4px}

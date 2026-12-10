@@ -77,7 +77,7 @@ function renderDocs() {
       x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]), repeated(x),
       x.mapping, x.numero, x.ruc_emisor, x.emisor, x.fecha_emision, x.moneda, x.total,
       el("div", {class: "glosa", text: x.descripcion || "—", title: x.descripcion || ""}),
-      x.error || [x.conflicts ? "conflictos: " + x.conflicts : "", x.issues ? "observaciones: " + x.issues : "",
+      x.error || [x.conflicts ? "conflictos: " + x.conflicts : "", x.issues ? "observaciones: " + x.issues : "", x.suggestions ? "palabras por revisar: " + x.suggestions : "",
         x.failed ? "motores con fallo: " + x.failed : ""].filter(Boolean).join(" · ") || "—"]))));
   const sel = $("pick");
   sel.replaceChildren(...d.filter(x => !x.error).map(x => el("option", {value: x.sha, text: `${x.status === "validado" ? "✓ " : ""}${x.name}`})));
@@ -208,6 +208,24 @@ function highlight(field, engines) {
   box.scrollTop = Math.max(0, y0 * $("img").clientHeight - box.clientHeight / 3);
 }
 
+// Palabras que el OCR pudo cortar o dañar («SERV CIO»): solo se sugiere; no cambia nada hasta pulsar «Aplicar»
+function renderSuggestions() {
+  const list = doc.suggestions || [], box = $("suggest");
+  const where = {descripcion: "descripción", emisor: "emisor", receptor: "receptor", direccion_emisor: "dirección"};
+  box.replaceChildren(...(list.length ? [el("p", {class: "muted", text: "El OCR pudo cortar o dañar estas palabras. Es solo una sugerencia: el texto leído no cambia hasta que pulses «Aplicar»."})] : []),
+    ...list.map(s => {
+      const row = el("div", {class: "sug"}, el("span", {text: `${where[s.campo]}${s.linea !== undefined ? " línea " + (s.linea + 1) : ""}: «${s.texto}» → «${s.sugerencia}»  (${s.motivo})`}));
+      row.append(el("button", {class: "btn ghost", type: "button", text: "Aplicar", onclick: () => {
+        const target = s.campo === "descripcion" ? document.querySelector(`#items textarea[data-item="${s.linea}"]`)
+                                                 : document.querySelector(`#fields input[data-field="${s.campo}"]`);
+        if (!target || !target.value.includes(s.texto)) { toast("Ese texto ya cambió; no hay nada que aplicar"); row.remove(); return; }
+        target.value = target.value.replace(s.texto, s.sugerencia);
+        touched = true; row.remove();
+      }}));
+      return row;
+    }));
+}
+
 function renderFields() {
   const blind = $("blind").checked, v = doc.validation;
   $("issues").replaceChildren(...doc.issues.map(i => el("div", {text: i})),
@@ -248,6 +266,7 @@ function renderFields() {
         el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || ""}), i.valor_unitario, i.importe]))),
      ...doc.cuotas.map(c => el("tr", {}, ...cells(["Cuota " + c.numero, "", "vence " + c.fecha, "", c.importe])))]);
   for (const a of document.querySelectorAll("#items textarea")) a.addEventListener("input", () => { touched = true; });
+  renderSuggestions();
   const t = $("tpick");
   t.replaceChildren(...engines.map(e => el("option", {value: e, text: `${label(e)} · ${doc.results[e].seconds}s`})));
   const showT = () => $("transcript").textContent = [...doc.results[t.value].notes, "", doc.results[t.value].text].join("\n");

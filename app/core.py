@@ -9,7 +9,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from . import engines as eng
-from . import ensemble, extract, ingest
+from . import ensemble, extract, glosa, ingest
 from .diagnostics import Diagnostics
 
 SCHEMA = """
@@ -265,6 +265,19 @@ class Core:
                 errors[eid] = error
         return ok, errors
 
+    def learned_words(self):
+        """Palabras que ya confirmaste (descripciones y nombres validados): no se vuelven a sugerir."""
+        mark = self.q("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM validations")[0]
+        if getattr(self, "_words", (None,))[0] != mark:
+            words = set()
+            for (data,) in self.q("SELECT data FROM validations"):
+                v = json.loads(data)
+                texts = [i.get("descripcion") or "" for i in v.get("items") or []]
+                texts += [str(v["truth"].get(k) or "") for k in ("emisor", "receptor", "direccion_emisor")]
+                words.update(w for t in texts for w in glosa.WORD.findall(t) if len(w) >= 3)
+            self._words = (mark, words)
+        return self._words[1]
+
     def validation(self, sha):
         rows = self.q("SELECT ts, reviewer, data FROM validations WHERE sha=? ORDER BY id DESC LIMIT 1", (sha,))
         if not rows:
@@ -306,9 +319,17 @@ class Core:
         issues = extract.validate(fields, best_items[1]["items"], best_items[1]["cuotas"]) if voted else []
         reviewed = self.validation(sha)
         items = reviewed["items"] if reviewed and reviewed.get("items") is not None else best_items[1]["items"]
+        suggestions = []
+        if voted and not reviewed:  # lo ya revisado por una persona no se vuelve a cuestionar
+            known = self.learned_words()
+            for n, i in enumerate(items):
+                suggestions += [{"campo": "descripcion", "linea": n, **x}
+                                for x in glosa.suggest(i.get("descripcion"), known)]
+            for k in ("emisor", "receptor", "direccion_emisor"):
+                suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known)]
         return {"sha": sha, "name": name, "kind": kind, "size": size, "pages": npages, "error": error,
                 "results": res, "errors": errors, "ensemble": voted, "issues": issues,
-                "items": items, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],
+                "items": items, "suggestions": suggestions, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],
                 "items_engine": "revisor" if items is not best_items[1]["items"] else best_items[0],
                 "validation": reviewed}
 
@@ -349,7 +370,7 @@ class Core:
                        else "reintentar" if why else "al día")
             row = {"sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
                    "conflicts": 0 if val else conflicts, "issues": len(d["issues"]),
-                   "engines": len(d["results"]), "failed": len(d["errors"]),
+                   "engines": len(d["results"]), "failed": len(d["errors"]), "suggestions": len(d["suggestions"]),
                    "descripcion": "\n".join(i.get("descripcion") or "" for i in d["items"]).strip(),
                    **{k: fields.get(k) for k in ("numero", "ruc_emisor", "emisor", "fecha_emision", "moneda", "total")}}
             if row["ruc_emisor"] and row["numero"]:

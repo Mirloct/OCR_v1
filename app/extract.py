@@ -368,10 +368,13 @@ def parse_fields(segs, extra=None):
 
     # ítems y cuotas
     items, cuotas, in_table, last_is_tax, has_line_total, has_unit_col = [], [], False, False, False, False
+    table_rows = []  # renglones de la tabla de detalle, por si no se pueden leer importes (respaldo de la glosa)
     for row in rows:
         f = row["f"]
-        if re.search(r"CANT(?:IDAD|\.)", f) and re.search(r"DESCRIPCION|CONCEPTO|DETALLE|GLOSA", f):
+        # «Cant», «Cant.» y «Cantidad» valen como encabezado
+        if re.search(r"CANT(?:IDAD)?\b", f) and re.search(r"DESCRIPCION|CONCEPTO|DETALLE|GLOSA", f):
             in_table = True
+            table_rows = []
             last_is_tax = bool(re.search(r"ICBPER\W*$", f))
             has_line_total = bool(re.search(r"PRECIO.*VALOR", f))
             has_unit_col = bool(re.search(r"UNIDAD|U\.?\s?M\.?\b|MEDIDA", f))
@@ -386,6 +389,7 @@ def parse_fields(segs, extra=None):
         if re.search(r"OP\.|GRAVAD|SUB\s*-?TOTAL|IGV|IMPORTE\s*TOTAL|^\W*SON\b|VALOR\s*DE\s*VENTA|FORMA\s*DE\s*PAGO|INFORMACION|DESCUENTO\s*GLOBAL|TOTAL\s*VALOR\s*VENTA", f):
             in_table = False
             continue
+        table_rows.append(row["text"])
         nums = list(re.finditer(AMOUNT_TOKEN, row["text"]))
         qty = re.match(r"\s*(\d+(?:[.,]\d+)?)(?=\s)", row["text"])
         if nums and qty:
@@ -416,6 +420,14 @@ def parse_fields(segs, extra=None):
                           "valor_unitario": values[0] if len(values) > 1 else None, "importe": values[-1]})
         elif items and not nums and len(row["text"].strip()) > 2:
             items[-1]["descripcion"] += "\n" + row["text"].strip()  # la glosa multilínea se conserva
+    if not items:
+        # Hay tabla pero no se pudo armar ninguna línea con cantidad e importes (otro diseño o lectura
+        # parcial): se rescata al menos la glosa, el texto antes del primer número de cada renglón.
+        for text in table_rows:
+            glosa = re.split(r"\s\d[\d.,]*(?:\s|$)", " " + text, maxsplit=1)[0].strip()
+            if len(re.findall(r"[^\W\d_]", glosa)) >= 4 and not re.match(r"(?:SUB\s*-?)?TOTAL|SON\b|IMPORTE", fold(glosa)):
+                items.append({"cantidad": None, "unidad": None, "descripcion": glosa,
+                              "valor_unitario": None, "importe": None})
     return out, ev, items, cuotas
 
 

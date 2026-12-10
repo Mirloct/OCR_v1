@@ -34,13 +34,14 @@ Para actualizar: `git pull` y luego `python iniciar.py`.
 | **Copia de otra factura** | Si el mismo RUC y número vienen en dos archivos, la primera es *Original* y la otra *Copia de «archivo»*. Solo la original cuenta en los totales. |
 | **Lectura** | *al día*: leída con la versión actual. *reintentar*: algún motor falló. *desactualizado*: cambió el programa, conviene releer. |
 | **Descripción** | La glosa de la factura, tal cual. |
-| **Alertas** | Conflictos entre lectores u observaciones, por ejemplo cuando subtotal + IGV no suma el total. |
+| **Alertas** | Conflictos entre lectores, palabras por revisar (posibles palabras cortadas) u observaciones, por ejemplo cuando subtotal + IGV no suma el total. |
 
 **Paso 4. Validar.** Haz clic en una factura, o abre la pestaña **2 · Validar**.
 - A la izquierda ves la imagen. A la derecha, cada campo con su valor final y las propuestas de cada motor.
 - Si el valor es correcto, no hagas nada. Si no, haz clic en la propuesta correcta o escribe el valor.
 - Los campos con asterisco (*) son críticos: número, RUC, fecha, moneda y total.
 - Abre **Descripción y cuotas** para corregir la descripción. Lo que escribas se guarda y se exporta tal cual.
+- Si la app ve una palabra cortada, por ejemplo «SERV CIO», aparece arriba una **sugerencia** («SERVICIO») con un botón **Aplicar**. Solo se cambia si tú lo aceptas.
 - Escribe tu nombre en «Revisor» y pulsa **Guardar validación y seguir**.
 
 **Paso 5. Exportar.** En la pestaña 1, pulsa **Excel consolidado** (o **CSV**).

@@ -61,6 +61,14 @@ Tesseract y Ollama son programas aparte y están desactivados; `"motores_externo
 ## Descripción tal cual
 La glosa de **Descripción** se conserva como viene en la factura (mayúsculas, tildes, números, renglones). Aparece en la lista de documentos, en la hoja `Facturas` (columna `descripcion`: un renglón por línea de detalle), en la hoja `Detalle` (una fila por línea) y en el CSV. En «2 · Validar» puedes corregirla si el OCR se equivocó: lo que escribas se guarda y se exporta exactamente así. Un XML UBL trae la descripción exacta. Los motores OCR pueden confundir caracteres: revisa las descripciones importantes.
 
+## Palabras cortadas o dañadas
+Si el OCR parte una palabra («SERV CIO», le faltó una I) o daña un carácter («FACTURACIÃN»), la app **lo anota y sugiere la corrección** («SERVICIO», «FACTURACIÓN»); no cambia el texto por su cuenta. Aparece:
+- en «2 · Validar», con el botón **Aplicar** junto a cada sugerencia;
+- en la lista de documentos (Alertas: «palabras por revisar»);
+- en el Excel: hoja `Facturas`, columna `observaciones` («Revisar descripción línea 1: «SERV CIO» ¿SERVICIO?»), y hoja `Detalle`, columna `sugerencia` con la descripción ya corregida.
+
+Revisa descripción, emisor, receptor y dirección. Usa el diccionario español de la librería `pyspellchecker` (solo Python). Solo detecta palabras partidas y caracteres dañados, no errores en palabras completas ni nombres propios. Lo que ya validaste no se vuelve a sugerir, y las palabras que confirmas se recuerdan.
+
 ## Resumen y gráficos
 Pestaña **4 · Resumen** y hoja **Resumen** del Excel (primera hoja, con gráficos nativos de Excel): facturas distintas y copias excluidas, totales por moneda (soles y dólares nunca se suman entre sí), monto por mes de emisión, principales emisores, estado de revisión y calidad de lectura de los campos críticos. Está en una hoja propia porque `Facturas` y `Detalle` son tablas para filtrar y los gráficos taparían las filas. Solo suma lo que se pudo leer; lo que falta se informa aparte.
 

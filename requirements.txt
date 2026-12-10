@@ -8,3 +8,4 @@ defusedxml>=0.7
 easyocr==1.7.2
 onnxtr==0.10.0; python_version >= "3.11"
 onnxtr==0.8.1; python_version < "3.11"
+pyspellchecker>=0.8

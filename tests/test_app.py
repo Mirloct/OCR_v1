@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_samples  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
 
-from app import engines, ensemble, export, extract, ingest, server, stats  # noqa: E402
+from app import engines, ensemble, export, extract, glosa, ingest, server, stats  # noqa: E402
 from app.core import Core  # noqa: E402
 
 OFFLINE = {}  # configuración por defecto: sin programas externos
@@ -136,10 +136,46 @@ class Units(unittest.TestCase):
         multi = run(["Cant.", "Descripcion", "Valor Unit.", "Precio Unit.", "Valor V."],
                     ["1.00", "ALQUILER DE EQUIPO", "100.00", "118.00", "100.00"], [["SEGUN CONTRATO MARCO"]])
         self.assertEqual(multi[0]["descripcion"], "ALQUILER DE EQUIPO\nSEGUN CONTRATO MARCO")
+        # encabezado «Cant» sin punto (facturas reales): antes no se reconocía la tabla y no salía ninguna descripción
+        sin_punto = run(["CANT", "UNIDAD", "DESCRIPCIÓN", "P. UNIT", "%", "TOTAL"],
+                        ["1", "UND", "Servicio de transporte 2026", "1,000.00", "18.00", "1,000.00"])
+        self.assertEqual((sin_punto[0]["descripcion"], sin_punto[0]["importe"]), ("Servicio de transporte 2026", "1000.00"))
+        # si no se logran leer los importes, igual se rescata la glosa (y no la línea de totales)
+        rescate = run(["Descripción", "Cantidad", "Precio", "Importe"],
+                      ["SERVICIO DE ALQUILER MENSUAL", "1,0", "10,00", "10,00"], [["TOTAL S/ 10,00"]])
+        self.assertEqual([i["descripcion"] for i in rescate], ["SERVICIO DE ALQUILER MENSUAL"])
         # la columna de unidad no existe pero el código sí viene: se separa; una palabra común no
         cod = run(["Cant.", "Descripcion", "Valor Unit.", "Precio Unit.", "Valor V."],
                   ["3.00", "NIU CABLE UTP CAT6", "10.00", "11.80", "30.00"])
         self.assertEqual((cod[0]["unidad"], cod[0]["descripcion"]), ("NIU", "CABLE UTP CAT6"))
+
+    def test_broken_words_are_suggested_not_changed(self):
+        """«SERV CIO» (el OCR perdió una letra): se anota y se sugiere «SERVICIO»; el texto leído no cambia."""
+        got = glosa.suggest("SERV CIO DE ASESORIA MENSUAL")
+        self.assertEqual([(g["texto"], g["sugerencia"]) for g in got], [("SERV CIO", "SERVICIO")])
+        self.assertEqual(glosa.suggest("SERVICI O DE TRANSPORTE")[0]["sugerencia"], "SERVICIO")
+        self.assertEqual(glosa.suggest("Serv icio mensual")[0]["sugerencia"], "Servicio")
+        self.assertEqual(glosa.suggest("FACTURACIÃN ELECTRONICA")[0]["sugerencia"], "FACTURACIÓN")
+        self.assertEqual(glosa.apply("SERV CIO DE ASESORIA", glosa.suggest("SERV CIO DE ASESORIA")), "SERVICIO DE ASESORIA")
+        # sin falsos avisos en texto normal, plurales ni siglas
+        for ok in ("SERVICIOS DE ALQUILER DE EQUIPO", "CABLE UTP CAT6 X 3 M", "PROVEEDOR FICTICIO S.A.C. AV. LOS EJEMPLOS",
+                   "LA CASA DE PAPEL", "SERVICIO DE LIMPIEZA - MES DE NOVIEMBRE 2026", "", None):
+            self.assertEqual(glosa.suggest(ok), [], ok)
+        # lo que la persona ya confirmó no se vuelve a sugerir
+        self.assertEqual(glosa.suggest("SERV CIO", extra=["SERV", "CIO"]), [])
+
+    def test_suggestions_in_export_and_without_library(self):
+        doc = {"suggestions": [{"campo": "descripcion", "linea": 0, "texto": "SERV CIO", "sugerencia": "SERVICIO", "motivo": "x"},
+                               {"campo": "emisor", "texto": "ACME S A", "sugerencia": "ACME SA", "motivo": "x"}]}
+        self.assertEqual(export._avisos(doc), ["Revisar descripción línea 1: «SERV CIO» ¿SERVICIO?", "Revisar emisor: «ACME S A» ¿ACME SA?"])
+        self.assertEqual(export._corregida(doc, 0, "SERV CIO MENSUAL"), "SERVICIO MENSUAL")
+        self.assertIsNone(export._corregida(doc, 1, "OTRA"))
+        saved = glosa.SpellChecker, glosa._index
+        glosa.SpellChecker, glosa._index = None, None
+        try:
+            self.assertEqual(glosa.suggest("SERV CIO"), [])  # sin la librería no falla ni inventa
+        finally:
+            glosa.SpellChecker, glosa._index = saved
 
     def test_xxe_rejected(self):
         bad = b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><Invoice>&e;</Invoice>'
@@ -347,6 +383,8 @@ class EndToEnd(unittest.TestCase):
             self.core.validate(copy, self.shas["limpia.png"][1], {}, "t", items=[
                 {"cantidad": "1.00", "unidad": None, "descripcion": glosa, "valor_unitario": "10.00", "importe": "10.00"}])
             self.assertEqual(self.core.document(copy)["items"][0]["descripcion"], glosa)
+            self.assertEqual(self.core.document(copy)["suggestions"], [])  # lo revisado por una persona no se cuestiona
+            self.assertIsInstance(self.core.document(self.shas["foto_inclinada.jpg"][0])["suggestions"], list)
             data = export.xlsx(self.core)
             wb = load_workbook(io.BytesIO(data))
             self.assertEqual(wb.sheetnames[0], "Resumen")
