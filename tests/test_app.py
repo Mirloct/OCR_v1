@@ -272,9 +272,9 @@ class Diagnostico(unittest.TestCase):
         self.assertNotIn(b"cliente_secreto", (root / "logs" / "app.log").read_bytes())
         full = zipfile.ZipFile(io.BytesIO(core.diag.bundle(core.analysis(), True)))
         self.assertTrue(any(n.endswith("original.txt") for n in full.namelist()))
-        core.delete(shas[0])
+        core.delete(shas[0], learning=True)
         self.assertFalse((root / "copias" / shas[0]).exists())
-        core.delete()
+        core.delete(learning=True)
         for name in ("copias", "runs", "logs", "reglas_aprendidas.json"):
             self.assertFalse((root / name).exists(), name)
 
@@ -498,11 +498,47 @@ class EndToEnd(unittest.TestCase):
         self.assertRaises(ValueError, self.core.validate, sha, {"total": "no es número"}, {}, "t")
         self.core.validate(sha, {**truth, "emisor": "=HYPERLINK(1)"}, {"total": "ppocr_v6"}, "tester")
         _, ranking = self.core.ranking()
-        self.assertEqual(ranking["validated_docs"], 1)
+        self.assertGreaterEqual(ranking["validated_docs"], 1)  # otras pruebas de la clase también validan
         self.assertIn("comite", [r["engine"] for r in ranking["table"]])
         wb = load_workbook(io.BytesIO(export.xlsx(self.core)))
         self.assertFalse([c for ws in wb for row in ws.iter_rows() for c in row if c.data_type == "f"])
         self.assertIn(b"'=HYPERLINK", export.csv_bytes(self.core))
+
+    def test_clean_keeps_learning_and_reset_wipes_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            name, data, truth = make_samples.build()[0]
+            sha = core.add(name, data)[0]["sha"]
+            core.enqueue(); core.wait()
+            core.validate(sha, truth, {}, "t")
+            rules = Path(tmp) / "reglas_aprendidas.json"
+            rules.write_text(json.dumps({"version": 1, "reglas": [{"campo": "total", "patron": "X", "etiqueta": "X",
+                             "documentos_corregidos": 3, "fecha": "-"}], "descartadas": []}))
+            core.delete()  # «Limpiar facturas»
+            self.assertEqual(core.summary()[0], [])
+            self.assertFalse((Path(tmp) / "files" / sha).exists())
+            self.assertEqual(core.ranking()[1]["validated_docs"], 1)
+            self.assertEqual(core.learning_summary(), {"facturas_validadas": 1, "reglas": 1})
+            self.assertTrue(rules.exists())
+            self.assertTrue(core.analysis()["documentos_validados"] == 1)
+            core.add(name, data)  # misma factura de nuevo: ya aparece revisada
+            self.assertEqual(core.document(sha)["validation"]["reviewer"], "t")
+            core.delete(learning=True)  # «Reiniciar aprendizaje»
+            self.assertEqual(core.ranking()[1]["validated_docs"], 0)
+            self.assertFalse(rules.exists())
+            core.diag.close(); core.db.close()
+
+    def test_exports_saved_in_outputs_with_log_name(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            server.OUTPUTS = Path(tmp) / "outputs"
+            a = server.save_output(b"x", "xlsx")
+            b = server.save_output(b"y", "xlsx")
+            c = server.save_output(b"z", "zip", "diagnostico_anonimo")
+            self.assertRegex(a.name, r"^procesamiento_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.xlsx$")
+            self.assertNotEqual(a, b)
+            self.assertTrue(c.name.endswith("_diagnostico_anonimo.zip"))
+            self.assertEqual(sorted(p.read_bytes() for p in server.OUTPUTS.iterdir()), [b"x", b"y", b"z"])
 
     def test_already_mapped_is_not_reprocessed(self):
         sha = self.shas["limpia.png"][0]

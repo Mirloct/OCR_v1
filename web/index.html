@@ -41,10 +41,12 @@
     <div class="card">
       <div class="row spread">
         <h2>Documentos</h2>
+        <span class="muted" style="font-size:12px">Cada exportación se guarda también en la carpeta <b>outputs/</b> del proyecto.</span>
         <div class="row">
           <a class="btn" data-export="xlsx">Excel consolidado</a>
           <a class="btn ghost" data-export="csv">CSV</a>
-          <button id="purge" class="btn danger">Borrar todo</button>
+          <button id="purge" class="btn danger" title="Vacía la lista de facturas. Lo aprendido (validaciones, aciertos por motor, reglas) se conserva.">Limpiar facturas</button>
+          <button id="resetlearn" class="btn ghost danger" title="Borra también todo lo aprendido. No se puede deshacer.">Reiniciar aprendizaje</button>
         </div>
       </div>
       <div class="scroll"><table id="docs"></table></div>

@@ -5,6 +5,7 @@ import json
 import secrets
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +17,24 @@ from .extract import CRITICAL, FIELDS
 from .ingest import MAX_FILE_BYTES
 
 ROOT = Path(__file__).resolve().parent.parent
+OUTPUTS = ROOT / "outputs"
+
+
+def save_output(blob, ext, tag=""):
+    """Guarda la exportación en outputs/ con nombre de bitácora: procesamiento_AAAA-MM-DD_HH-MM-SS[_etiqueta].ext"""
+    OUTPUTS.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+    path = OUTPUTS / f"procesamiento_{stamp}{'_' + tag if tag else ''}.{ext}"
+    n = 1
+    while path.exists():  # dos exportaciones en el mismo segundo no se pisan
+        n += 1
+        path = OUTPUTS / f"procesamiento_{stamp}{'_' + tag if tag else ''}_{n}.{ext}"
+    path.write_bytes(blob)
+    return path
+
+
+def attachment(blob, ext, tag=""):
+    return [("Content-Disposition", f"attachment; filename={save_output(blob, ext, tag).name}")]
 STATIC = {"/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -73,7 +92,7 @@ def make_handler(core, token):
                 docs, ranking = core.summary()
                 return self.send(200, {
                     "docs": docs, "ranking": ranking, "progress": core.progress, "notes": core.notes,
-                    "fields": FIELDS, "critical": CRITICAL,
+                    "fields": FIELDS, "critical": CRITICAL, "aprendizaje": core.learning_summary(),
                     "engines": [{"id": i, "label": e.label, "available": core.avail[i][0],
                                  "note": core.avail[i][1], "heavy": e.heavy, "kinds": sorted(e.kinds)}
                                 for i, e in core.registry.items()]})
@@ -104,17 +123,19 @@ def make_handler(core, token):
                 return self.send(200, analysis)
             if path in ("/api/diagnostico_anonimo.zip", "/api/diagnostico_completo.zip"):
                 full = path.endswith("completo.zip")
-                return self.send(200, core.diag.bundle(core.analysis(), full), "application/zip",
-                                 [("Content-Disposition", f"attachment; filename={path.rsplit('/', 1)[1]}")])
+                blob = core.diag.bundle(core.analysis(), full)
+                return self.send(200, blob, "application/zip",
+                                 attachment(blob, "zip", "diagnostico_completo" if full else "diagnostico_anonimo"))
             if path == "/api/export.xlsx":
-                return self.send(200, export.xlsx(core), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                 [("Content-Disposition", "attachment; filename=facturas_consolidado.xlsx")])
+                blob = export.xlsx(core)
+                return self.send(200, blob, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                 attachment(blob, "xlsx"))
             if path == "/api/export.csv":
-                return self.send(200, export.csv_bytes(core), "text/csv",
-                                 [("Content-Disposition", "attachment; filename=facturas.csv")])
+                blob = export.csv_bytes(core)
+                return self.send(200, blob, "text/csv", attachment(blob, "csv"))
             if path == "/api/export.json":
-                return self.send(200, export.feedback_json(core), "application/json",
-                                 [("Content-Disposition", "attachment; filename=feedback_modelos.json")])
+                blob = export.feedback_json(core)
+                return self.send(200, blob, "application/json", attachment(blob, "json", "feedback_modelos"))
             self.send(404, {"error": "No existe"})
 
         def do_POST(self):
@@ -151,7 +172,7 @@ def make_handler(core, token):
                 if url.path == "/api/delete":
                     if not data.get("sha") and data.get("all") is not True:
                         return self.send(400, {"error": "Indica qué borrar"})
-                    core.delete(data.get("sha"))
+                    core.delete(data.get("sha"), learning=data.get("learning") is True)
                     return self.send(200, {"ok": True})
                 self.send(404, {"error": "No existe"})
             except (ValueError, KeyError) as e:
@@ -184,7 +205,7 @@ def main(argv=None):
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--data", default=str(ROOT / "data"))
     ap.add_argument("--carpeta", help="Procesa una carpeta en lote y escribe el Excel (sin web)")
-    ap.add_argument("--salida", default="facturas_consolidado.xlsx")
+    ap.add_argument("--salida", help="Archivo de salida (por defecto outputs/procesamiento_<fecha>.xlsx)")
     args = ap.parse_args(argv)
     core = Core(args.data, load_config())
     if args.carpeta:
@@ -194,8 +215,13 @@ def main(argv=None):
         added = [a for p in files if p.stat().st_size <= MAX_FILE_BYTES for a in core.add(p.name, p.read_bytes())]
         core.enqueue([a["sha"] for a in added])
         core.wait()
-        Path(args.salida).write_bytes(export.xlsx(core))
-        print(f"{len(added)} documentos -> {args.salida} (errores de motor: {core.progress['errors']})")
+        blob = export.xlsx(core)
+        if args.salida:
+            out = Path(args.salida)
+            out.write_bytes(blob)
+        else:
+            out = save_output(blob, "xlsx")
+        print(f"{len(added)} documentos -> {out} (errores de motor: {core.progress['errors']})")
         return
     try:
         server = serve(core, args.port)

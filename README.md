@@ -98,6 +98,7 @@ Lo que ya **validaste** no se relee solo al cambiar las reglas. Para forzar: «r
 | Entorno, versiones, configuración, eventos y resultado completo de cada corrida | `runs/<fecha-hora>/` |
 | Causa raíz de cada error contra tus validaciones | `reporte_rca.md` y pestaña 5 |
 | Etiquetas aprendidas | `reglas_aprendidas.json` |
+| Exportaciones (Excel, CSV, zips) | carpeta `outputs/`, con nombre `procesamiento_AAAA-MM-DD_HH-MM-SS.xlsx` |
 
 Mejora automática, en segundo plano tras cada validación:
 - **Etiquetas**: si el valor correcto estaba en el texto con una etiqueta desconocida, se prueba como regla nueva sobre todo lo validado. Se adopta solo si corrige 2 documentos o más y no empeora ningún campo. Se puede quitar en la pestaña 5. Vale para total, subtotal, IGV, fechas, moneda, forma de pago, pendiente y detracción.
@@ -105,10 +106,10 @@ Mejora automática, en segundo plano tras cada validación:
 - **Pesos del comité**: como se describe arriba.
 
 La app **no** modifica su propio código ni reentrena modelos. Los errores de otra clase (imagen ilegible, ítems, diseños nuevos) requieren cambiar el programa con el reporte en la mano.
-Para una revisión externa usa el **paquete anónimo** (estructura enmascarada, errores, tiempos y métricas). El **paquete completo** lleva las facturas. Las copias crecen con el uso: «Borrar todo» las elimina junto con logs y reglas.
+Para una revisión externa usa el **paquete anónimo** (estructura enmascarada, errores, tiempos y métricas). El **paquete completo** lleva las facturas. Las copias crecen con el uso: «Limpiar facturas» vacía la lista y **conserva lo aprendido** (validaciones, aciertos por motor, reglas y las lecturas de las facturas validadas); solo «Reiniciar aprendizaje» lo borra.
 
 ## Datos y seguridad
-- `data/` guarda copias de los archivos, logs, resultados y validaciones **sin cifrar**. «Borrar todo» los elimina. No pongas la carpeta en una ubicación sincronizada a la nube.
+- `data/` guarda copias de los archivos, logs, resultados y validaciones **sin cifrar**. «Limpiar facturas» borra los archivos originales, pero las lecturas (texto OCR) y validaciones de las facturas ya revisadas se quedan en `data/` para el aprendizaje; «Reiniciar aprendizaje» elimina todo. No pongas la carpeta en una ubicación sincronizada a la nube.
 - Cualquier proceso o usuario de la misma PC que acceda a `127.0.0.1` puede abrir la app mientras está encendida.
 - No consulta SUNAT, no verifica firma digital, XSD ni CDR. Ningún resultado se aprueba solo.
 - Antes de usar facturas reales de tu organización, confirma con Seguridad de la Información que puedes instalar estas librerías y modelos.

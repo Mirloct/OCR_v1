@@ -151,7 +151,8 @@ class Diagnostics:
     def reading(self, sha, engine):
         return _read_json(self.dir / "copias" / sha / f"lectura_{engine}.json", None)
 
-    def forget(self, sha=None):
+    def forget(self, sha=None, keep=(), rules=True):
+        """keep: facturas validadas cuyas lecturas se conservan porque alimentan el aprendizaje."""
         with self.learn_lock, self.lock:
             if sha:
                 shutil.rmtree(self.dir / "copias" / sha, ignore_errors=True)
@@ -160,9 +161,16 @@ class Diagnostics:
                 return
             self.close()
             self.run_id = None
-            for name in ("copias", "runs", "logs"):
+            for name in ("runs", "logs"):
                 shutil.rmtree(self.dir / name, ignore_errors=True)
-            for name in ("reporte_rca.md", "reglas_aprendidas.json"):
+            for d in (self.dir / "copias").glob("*"):
+                if d.name not in keep:
+                    shutil.rmtree(d, ignore_errors=True)
+            try:
+                (self.dir / "copias").rmdir()  # solo si quedó vacía
+            except OSError:
+                pass
+            for name in ("reporte_rca.md",) + (("reglas_aprendidas.json",) if rules else ()):
                 (self.dir / name).unlink(missing_ok=True)
 
     # ---------- reglas aprendidas

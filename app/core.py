@@ -233,7 +233,7 @@ class Core:
         for (sha,) in self.q("SELECT DISTINCT sha FROM validations"):
             val, (res, errors) = self.validation(sha), self.results_for(sha)
             kind = self.q("SELECT kind FROM docs WHERE sha=?", (sha,))
-            docs.append({"sha": sha, "kind": kind[0][0] if kind else "?", "truth": val["truth"], "results": res,
+            docs.append({"sha": sha, "kind": kind[0][0] if kind else val.get("kind", "?"), "truth": val["truth"], "results": res,
                          "errors": errors, "ensemble": val.get("ensemble_at_review")})
         return self.diag.rca(docs)
 
@@ -400,7 +400,7 @@ class Core:
             clean[k] = norm
         previous = self.validation(sha)
         snapshot = (previous or {}).get("ensemble_at_review") or {k: v["value"] for k, v in d["ensemble"].items()}
-        payload = {"truth": clean, "ensemble_at_review": snapshot, "note": str(note)[:1000],
+        payload = {"truth": clean, "kind": d["kind"], "ensemble_at_review": snapshot, "note": str(note)[:1000],
                    "items": self._clean_items(items),
                    "chosen": {k: v for k, v in (chosen or {}).items() if k in extract.FIELDS and v in d["results"]}}
         self.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
@@ -429,20 +429,35 @@ class Core:
             out.append(row)
         return out
 
-    def delete(self, sha=None):
-        shas = [sha] if sha else [r[0] for r in self.q("SELECT sha FROM docs")]
+    def delete(self, sha=None, learning=False):
+        """Quita facturas de la lista de trabajo. Lo aprendido se conserva: las facturas ya validadas dejan de
+        verse y se borra su archivo original, pero se guardan su validación, las lecturas de cada motor y las
+        reglas. Con learning=True se borra además todo el aprendizaje (reinicio completo)."""
+        kept = set() if learning else {r[0] for r in self.q("SELECT DISTINCT sha FROM validations")}
+        if sha:
+            shas = [sha]
+        else:
+            shas = {r[0] for r in self.q("SELECT sha FROM docs")}
+            if learning:  # incluye lo que quedó guardado solo por haber sido validado
+                for table in ("results", "marks", "validations"):
+                    shas |= {r[0] for r in self.q(f"SELECT DISTINCT sha FROM {table}")}
         for s in shas:
-            if not self.q("SELECT 1 FROM docs WHERE sha=?", (s,)):
-                continue
-            for table in ("docs", "results", "marks", "validations"):
-                self.q(f"DELETE FROM {table} WHERE sha=?", (s,))
+            if s in kept:
+                self.q("DELETE FROM docs WHERE sha=?", (s,))
+            else:
+                for table in ("docs", "results", "marks", "validations"):
+                    self.q(f"DELETE FROM {table} WHERE sha=?", (s,))
+                self.diag.forget(s)
             (self.dir / "files" / s).unlink(missing_ok=True)
             self.page_cache.pop(s, None)
-            self.diag.forget(s)
         if sha is None:
-            self.diag.forget()
+            self.diag.forget(keep=kept, rules=learning)
         else:
             self.refresh_report()
+
+    def learning_summary(self):
+        n = self.q("SELECT COUNT(DISTINCT sha) FROM validations")[0][0]
+        return {"facturas_validadas": n, "reglas": len(self.diag.rules()["reglas"])}
 
     def wait(self):
         self.queue.join()

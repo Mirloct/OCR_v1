@@ -308,12 +308,20 @@ $("run").onclick = guard(async () => {
 $("cancel").onclick = guard(async () => { await api("cancel", {}); toast("Cancelando: termina la tarea en curso"); });
 $("rerun").onclick = guard(async () => { await api("process", {shas: [doc.sha], force: true}); touched = false; await refresh(); });
 $("remove").onclick = guard(async () => {
-  if (!confirm(`¿Quitar «${doc.name}», sus resultados y su validación?`)) return;
+  if (!confirm(`¿Quitar «${doc.name}» de la lista? Su validación y lo aprendido se conservan.`)) return;
   await api("delete", {sha: doc.sha}); doc = null; await refresh(); tab("ingesta");
 });
 $("purge").onclick = guard(async () => {
-  if (!confirm("Se borrarán TODOS los documentos, resultados, validaciones, copias, logs y reglas aprendidas de esta app. ¿Continuar?")) return;
+  const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};
+  if (!confirm("Se vaciará la lista de facturas, sus archivos y sus resultados.\n\nSe CONSERVA lo aprendido: " +
+      `${a.facturas_validadas} facturas validadas y ${a.reglas} reglas. ¿Continuar?`)) return;
   await api("delete", {all: true}); doc = null; await refresh();
+});
+$("resetlearn").onclick = guard(async () => {
+  const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};
+  if (!confirm(`Se borrará TODO, incluido lo aprendido (${a.facturas_validadas} facturas validadas y ${a.reglas} reglas). No se puede deshacer. ¿Continuar?`)) return;
+  if (prompt("Para confirmar escribe: REINICIAR") !== "REINICIAR") return;
+  await api("delete", {all: true, learning: true}); doc = null; await refresh();
 });
 for (const a of document.querySelectorAll("[data-export]")) {
   const x = a.dataset.export;

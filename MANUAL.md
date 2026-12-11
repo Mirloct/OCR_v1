@@ -81,7 +81,8 @@ En el Resumen, cada factura cuenta una sola vez y los soles no se suman con los 
 
 ## 6. Cuidados importantes
 
-- **No pulses «Borrar todo»** si quieres conservar tu trabajo. Borra facturas, validaciones, registros y reglas aprendidas, y no se puede deshacer. Si ves un error, primero copia el mensaje; el borrado también elimina los registros que explican la falla.
+- **Exportaciones:** cada vez que descargas el Excel, el CSV o un zip, se guarda también en la carpeta `outputs/` del proyecto con nombre `procesamiento_AAAA-MM-DD_HH-MM-SS.xlsx` (fecha y hora de la exportación).
+- **«Limpiar facturas»** vacía la lista para cargar otras y **conserva lo aprendido** (tus validaciones, los aciertos de cada motor y las reglas). Puedes revisar por bloques sin perder avance. **«Reiniciar aprendizaje»** sí lo borra todo y no se puede deshacer (pide escribir REINICIAR). Si ves un error, primero copia el mensaje.
 - La carpeta `data/` guarda tus facturas **sin cifrar**. No la pongas en una carpeta sincronizada con la nube.
 - Nada se aprueba solo: los valores son propuestas hasta que tú los validas.
 - No subas facturas reales a GitHub. Las carpetas `data/` y `facturas/` están excluidas a propósito.
