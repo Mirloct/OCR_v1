@@ -18,9 +18,40 @@ def fingerprint():
     return hashlib.sha256("\n".join(text.split()).encode()).hexdigest()
 
 
+# Revisa, con el Python indicado, qué líneas de requirements.txt no están instaladas (o con otra versión).
+CHECK = r"""
+import sys
+from importlib.metadata import PackageNotFoundError, version
+from pip._vendor.packaging.requirements import Requirement
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.split("#")[0].strip()
+    if not line:
+        continue
+    req = Requirement(line)
+    if req.marker and not req.marker.evaluate():
+        continue
+    try:
+        if not req.specifier.contains(version(req.name), prereleases=True):
+            print(line)
+    except PackageNotFoundError:
+        print(line)
+"""
+
+
+def faltantes(python=None, requirements=None):
+    """Líneas de requirements.txt que faltan en el entorno (lista vacía = todo instalado)."""
+    python = python or str(VENV_PYTHON)
+    out = subprocess.run([python, "-c", CHECK, str(requirements or ROOT / "requirements.txt")],
+                         capture_output=True, text=True)
+    if out.returncode:  # no se pudo revisar (p. ej. entorno dañado): se trata como «falta todo»
+        return ["(entorno dañado)"]
+    return out.stdout.split("\n")[:-1] if out.stdout else []
+
+
 def installed():
-    """Falso también si cambió requirements.txt desde la última instalación."""
-    return VENV_PYTHON.exists() and MARKER.exists() and MARKER.read_text(encoding="ascii").strip() == fingerprint()
+    """Falso si cambió requirements.txt, faltan modelos, o si falta o cambió alguna librería."""
+    return (VENV_PYTHON.exists() and MARKER.exists() and MARKER.read_text(encoding="ascii").strip() == fingerprint()
+            and not faltantes())
 
 
 def find_python():

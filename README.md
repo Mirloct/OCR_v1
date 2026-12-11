@@ -11,7 +11,7 @@ Requisitos: **Python 3.10 a 3.13** (python.org; en Linux además `python3-venv`)
     cd OCR_v1
     python iniciar.py          (en macOS/Linux: python3 iniciar.py)
 
-La primera vez crea `.venv`, instala las librerías y descarga los modelos (varios cientos de MB). Después abre la web en tu navegador (`http://127.0.0.1:<puerto>`). Pon tus facturas en cualquier carpeta y arrástralas a la página; `facturas/` y `data/` están excluidas de Git a propósito, para que **ninguna factura real se suba al repositorio por accidente**. Para actualizar: `git pull` y `python iniciar.py` (reinstala solo si cambió `requirements.txt`).
+La primera vez crea `.venv`, instala las librerías y descarga los modelos (varios cientos de MB). Después abre la web en tu navegador (`http://127.0.0.1:<puerto>`). Pon tus facturas en cualquier carpeta y arrástralas a la página; `facturas/` y `data/` están excluidas de Git a propósito, para que **ninguna factura real se suba al repositorio por accidente**. Para actualizar: `git pull` y `python iniciar.py`. Al arrancar, la app compara `requirements.txt` con lo instalado (librería por librería y por versión) y, si falta o cambió algo, lo instala en el momento y sigue abriendo; no hace falta salir. Si no falta nada, abre directo.
 
 ## Arranque
 Desde esta carpeta, en una terminal (CMD, PowerShell o Anaconda Prompt):

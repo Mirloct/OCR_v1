@@ -181,6 +181,18 @@ class Units(unittest.TestCase):
         finally:
             glosa.SpellChecker, glosa._index = saved
 
+    def test_missing_dependencies_are_detected(self):
+        """El arranque detecta librerías faltantes o de otra versión y las instala sin cerrar la ejecución."""
+        import instalar
+        with tempfile.TemporaryDirectory() as tmp:
+            req = Path(tmp) / "req.txt"
+            req.write_text("pillow>=10.1\nno-existe-zzz==1.0  # no está\nopenpyxl==0.0.1\n"
+                           "solo-py2>=1 ; python_version < '3.0'\n", encoding="utf-8")
+            self.assertEqual(instalar.faltantes(sys.executable, req), ["no-existe-zzz==1.0", "openpyxl==0.0.1"])
+            req.write_text("pillow>=10.1\n", encoding="utf-8")
+            self.assertEqual(instalar.faltantes(sys.executable, req), [])
+        self.assertTrue((Path(instalar.__file__).parent / "requirements.txt").exists())
+
     def test_xxe_rejected(self):
         bad = b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><Invoice>&e;</Invoice>'
         self.assertRaises(Exception, extract.parse_xml, bad)

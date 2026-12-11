@@ -20,6 +20,8 @@ Se abre una página en tu navegador. Mientras trabajes, deja abierta la ventana 
 
 Para actualizar: `git pull` y luego `python iniciar.py`.
 
+**Dependencias automáticas:** cada vez que arrancas, la app compara `requirements.txt` con lo instalado. Si falta una librería, o está en otra versión, la instala en ese momento y sigue abriendo, sin que tengas que salir ni hacer nada. Solo necesita internet cuando algo falta.
+
 ## 2. Usar la app en 5 pasos
 
 **Paso 1. Cargar.** En la pestaña **1 · Cargar y procesar**, arrastra tus facturas a la caja punteada, o usa «Elegir archivos» o «Elegir carpeta». Puedes subir un archivo o cientos. Sirven PDF, PNG, JPG, XML de SUNAT, Excel, ZIP y más.
