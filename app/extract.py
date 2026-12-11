@@ -538,12 +538,16 @@ def validate(f, items=(), cuotas=()):
     return issues
 
 
+def norm_nl(text):
+    """Un solo tipo de salto de línea («\\n»): \\r\\n, \\r, NEL y los separadores Unicode se unifican."""
+    return re.sub(r"\r\n|\r|\x85|\u2028|\u2029", "\n", text) if isinstance(text, str) else text
+
+
 def glosa_text(items):
     """Descripciones de todas las líneas de una factura en un solo texto. Cada línea de detalle es una
     transacción: con más de una se numeran («1) …», «2) …») para no confundirlas con una descripción de
     varios renglones. Con una sola, queda tal cual."""
-    textos = [(i.get("descripcion") or "").strip() for i in items]
-    textos = [t for t in textos if t]
+    textos = [norm_nl(i.get("descripcion") or "").strip() for i in items]
     if len(items) <= 1:
-        return textos[0] if textos else ""
-    return "\n".join(f"{n}) {(i.get('descripcion') or '').strip()}" for n, i in enumerate(items, 1))
+        return next((t for t in textos if t), "")
+    return "\n".join(f"{n}) {t}" for n, t in enumerate(textos, 1))

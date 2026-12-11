@@ -67,3 +67,18 @@ Riesgos abiertos:
 - El ranking de emisores agrupa por RUC; si el OCR lee mal un RUC, el emisor se parte en dos filas.
 - No se probó con facturas reales de tu organización: la lectura de la columna de unidad depende de que el encabezado se lea bien.
 - Los documentos ya leídos quedan «desactualizados» (cambió el código de lectura): «Procesar pendientes» los relee; lo ya revisado no se toca.
+
+## Red team: descripciones en Excel y CSV (2026-12-11)
+
+| Ataque / caso | Resultado antes | Ahora |
+|---|---|---|
+| Saltos de línea `\r\n`, `\r`, NEL, U+2028/2029 dentro de la descripción | Se escribían mezclados (`\r` suelto en la celda) | Se unifican a `\n`; la celda muestra las líneas y la fila no se parte |
+| Texto que empieza con `=`, `+`, `-`, `@` (o una línea interna que empieza así) | Excel: se guardaba como texto; CSV: se neutralizaba con `'` | Igual, y se verifica en todas las hojas: ninguna celda es fórmula |
+| Celdas vacías en el CSV | Una descripción vacía salía como `'` (error) | Salen vacías |
+| Caracteres de control, NUL, ESC, U+FFFE/FFFF | `\x00-\x1f` se quitaban; U+FFFE/FFFF podían corromper el archivo | También se quitan |
+| Descripción de varias líneas de detalle > 32 000 caracteres | Se cortaba **en silencio** a 32 000 | Se corta con aviso «texto cortado por el límite de Excel»; la hoja «Detalle» trae cada línea completa |
+| Emoji, tildes, comillas, comas y `;` | Correcto | Correcto (el CSV usa comillas y no crea filas nuevas) |
+| Líneas sin descripción pero con importe | Se conservan | Se conservan; las líneas totalmente vacías no se guardan |
+| Pantalla: descripciones multilínea en el listado | Los saltos se colapsaban | Se muestran como líneas |
+
+Cómo se guarda: hoja «Facturas» → una celda `descripcion` por factura (una sola descripción tal cual, o varias numeradas `1) …`, `2) …` una por línea de detalle); hoja «Detalle» → una fila por línea con su descripción completa; CSV → la misma celda `descripcion` entre comillas.

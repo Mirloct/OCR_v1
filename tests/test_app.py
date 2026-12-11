@@ -657,6 +657,51 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(glosa.suggest("Ó y Ñ válidas: AÑO NIÑO ACCIÓN"), [])  # letras correctas no se tocan
         self.assertEqual(glosa.apply("AÃ‘O", glosa.suggest("AÃ‘O")), "AÑO")
 
+    def test_red_team_descriptions_in_excel_and_csv(self):
+        """Saltos de línea, retornos, fórmulas, caracteres ilegales y textos enormes en la descripción."""
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            name, data, truth = make_samples.build()[0]
+            sha = core.add(name, data)[0]["sha"]
+            core.enqueue(); core.wait()
+            nasty = [
+                "SERVICIO DE ASESORIA\r\nSEGUNDA LINEA\rTERCERA\u2028CUARTA",     # distintos saltos de línea
+                "=HYPERLINK(\"http://x\",\"a\")", "+cmd|' /C calc'!A0", "@SUM(1+1)", "-2+3",   # fórmulas
+                "LINEA 1\n=1+1\n\tTAB\x00NUL\x07BEL\x1bESC\ufffeFFFE 😀 ñ Ó \"comillas\", coma; punto",
+                "", "  ",                                                       # vacías: no se guardan
+            ] + [f"LINEA LARGA {n} " + "X" * 90 for n in range(400)]            # > 32 000 caracteres en total
+            items = [{"descripcion": t, "importe": "1.00"} for t in nasty]
+            core.validate(sha, truth, {}, "t", items=items)
+            esperado = nasty  # todas traen importe: una línea sin descripción pero con monto sí es una transacción
+            wb = load_workbook(io.BytesIO(export.xlsx(core)))
+            for ws in wb:
+                for row in ws.iter_rows():
+                    for c in row:
+                        self.assertNotEqual(c.data_type, "f", (ws.title, c.coordinate))
+                        if isinstance(c.value, str):
+                            self.assertNotRegex(c.value, "[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\r]")
+                            self.assertLessEqual(len(c.value), 32767)
+            head = [c.value for c in wb["Facturas"][1]]
+            cel = wb["Facturas"][2][head.index("descripcion")].value
+            self.assertIn("límite de Excel", cel)                                # cortado con aviso, no en silencio
+            self.assertTrue(cel.startswith("1) SERVICIO DE ASESORIA\nSEGUNDA LINEA\nTERCERA\nCUARTA"))
+            det = [[c.value for c in r] for r in wb["Detalle"].iter_rows(min_row=2)]
+            dh = [c.value for c in wb["Detalle"][1]]
+            self.assertEqual(len(det), len(esperado))                            # una fila por línea, ninguna se pierde
+            lineas = [r[dh.index("descripcion")] for r in det]
+            self.assertEqual(lineas[1], "=HYPERLINK(\"http://x\",\"a\")")           # texto literal, no fórmula
+            self.assertTrue(all(len(x or "") <= 5000 for x in lineas))
+            self.assertIn("😀", lineas[5])
+            import csv as _csv
+            rows = list(_csv.reader(io.StringIO(export.csv_bytes(core).decode("utf-8-sig"))))
+            self.assertEqual(len(rows), 2)                                       # los saltos de línea no crean filas nuevas
+            h = rows[0]
+            self.assertEqual(len(rows[1]), len(h))
+            self.assertEqual(rows[1][h.index("descripcion")][:2], "1)")
+            self.assertFalse([c for r in rows for c in r if c[:1] in ("=", "+", "-", "@", "\t", "\r")])
+            self.assertNotIn("'", [c for c in rows[1] if c == "'"])              # vacíos no se convierten en «'»
+            core.diag.close(); core.db.close()
+
     def test_empty_item_lines_are_dropped(self):
         out = Core._clean_items([{"descripcion": "SERVICIO", "importe": "10.00"}, {"descripcion": "  "}, {}])
         self.assertEqual(len(out), 1)

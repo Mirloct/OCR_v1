@@ -449,7 +449,7 @@ class Core:
         for i in items:
             if not isinstance(i, dict):
                 raise ValueError("Ítems no válidos")
-            row = {k: (None if i.get(k) is None else str(i[k])) for k in ("cantidad", "unidad", "descripcion", "valor_unitario", "importe")}
+            row = {k: (None if i.get(k) is None else extract.norm_nl(str(i[k]))) for k in ("cantidad", "unidad", "descripcion", "valor_unitario", "importe")}
             if any(v is not None and len(v) > 5000 for v in row.values()):
                 raise ValueError("Una descripción supera 5000 caracteres; no se recorta en silencio")
             if any((v or "").strip() for v in row.values()):  # una línea vacía no es una transacción

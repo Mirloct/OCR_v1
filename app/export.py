@@ -12,7 +12,18 @@ from . import glosa, stats
 from . import extract
 from .extract import FIELDS, MONEY
 
-BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
+BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")  # ilegales en XML/Excel
+CELDA_MAX = 32000  # Excel admite 32 767 caracteres por celda
+AVISO_LARGO = "… [texto cortado por el límite de Excel; la hoja «Detalle» trae cada línea completa]"
+
+
+def _texto(v):
+    """Texto seguro para una celda: un solo tipo de salto de línea, sin caracteres ilegales y, si excede el
+    límite de Excel, cortado CON un aviso (nunca en silencio)."""
+    if not isinstance(v, str):
+        return v
+    v = BAD.sub("", extract.norm_nl(v))
+    return v if len(v) <= CELDA_MAX else v[:CELDA_MAX - len(AVISO_LARGO)] + AVISO_LARGO
 
 
 def _final(doc):
@@ -137,7 +148,7 @@ def xlsx(core):
         ws = wb.create_sheet(title)
         ws.append(headers)
         for row in rows:
-            ws.append([BAD.sub("", v)[:32000] if isinstance(v, str) else v for v in row])
+            ws.append([_texto(v) for v in row])
             for i, c in enumerate(ws[ws.max_row]):
                 if headers[i] in money and isinstance(c.value, str) and re.fullmatch(r"-?\d{1,13}\.\d{2}", c.value):
                     c.value = float(c.value)
@@ -200,7 +211,9 @@ def csv_bytes(core):
     w = csv.writer(out)
     w.writerow(["archivo", "estado", "confianza", "nivel_confianza", "campos_a_revisar", "repetida_con"] + FIELDS + ["descripcion"])
     with_, _ = stats.repetidas(docs)
-    safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" else v
+    def safe(v):  # neutraliza fórmulas: ninguna celda de texto puede empezar con = + - @ (ni tab / retorno)
+        v = _texto(v)
+        return "'" + v if isinstance(v, str) and v[:1] and v[:1] in "=+-@\t\r" else v
     for d in docs:
         f, status = _final(d)
         w.writerow([safe(x) for x in [d["name"], "No se pudo leer" if d["error"] else status] + _conf(d) + ["; ".join(with_.get(d["sha"], []))]
