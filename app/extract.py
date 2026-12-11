@@ -536,3 +536,14 @@ def validate(f, items=(), cuotas=()):
     if f.get("fecha_emision") and f["fecha_emision"] > (dt.date.today() + dt.timedelta(days=1)).isoformat():
         issues.append("Fecha de emisión futura")
     return issues
+
+
+def glosa_text(items):
+    """Descripciones de todas las líneas de una factura en un solo texto. Cada línea de detalle es una
+    transacción: con más de una se numeran («1) …», «2) …») para no confundirlas con una descripción de
+    varios renglones. Con una sola, queda tal cual."""
+    textos = [(i.get("descripcion") or "").strip() for i in items]
+    textos = [t for t in textos if t]
+    if len(items) <= 1:
+        return textos[0] if textos else ""
+    return "\n".join(f"{n}) {(i.get('descripcion') or '').strip()}" for n, i in enumerate(items, 1))

@@ -72,10 +72,10 @@ function renderDocs() {
     kpi(d.filter(x => x.conflicts).length, "con campos en conflicto"),
     kpi(d.filter(x => x.is_copy).length, "copias de otra factura"),
     kpi(d.filter(x => x.status === "error" || x.status === "fallido").length, "no se pudieron leer"));
-  table($("docs"), ["Archivo", "Tipo", "Revisión", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Descripción", "Alertas"],
+  table($("docs"), ["Archivo", "Tipo", "Revisión", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
     d.map(x => el("tr", {class: "click", onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
       x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]), repeated(x),
-      x.mapping, x.numero, x.ruc_emisor, x.emisor, x.fecha_emision, x.moneda, x.total,
+      x.mapping, x.numero, x.ruc_emisor, x.emisor, x.fecha_emision, x.moneda, x.total, x.lineas,
       el("div", {class: "glosa", text: x.descripcion || "—", title: x.descripcion || ""}),
       x.error || [x.conflicts ? "conflictos: " + x.conflicts : "", x.issues ? "observaciones: " + x.issues : "", x.suggestions ? "palabras por revisar: " + x.suggestions : "",
         x.failed ? "motores con fallo: " + x.failed : ""].filter(Boolean).join(" · ") || "—"]))));

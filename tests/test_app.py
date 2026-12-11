@@ -439,8 +439,10 @@ class EndToEnd(unittest.TestCase):
             got = [r[5] for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "evil.png"]
             self.assertEqual(got, evil)  # tal cual, aunque parezca fórmula
             csv = export.csv_bytes(self.core).decode("utf-8-sig")
-            self.assertNotIn("\n=cmd", csv)
-            self.assertIn("'=cmd", csv)
+            import csv as csvmod
+            celdas = [c for fila in csvmod.reader(io.StringIO(csv)) for c in fila]
+            self.assertFalse([c for c in celdas if c[:1] in ("=", "+", "-", "@")])  # ninguna celda empieza como fórmula
+            self.assertIn("'=1+1", celdas)  # un emisor que empieza con «=» se neutraliza
         finally:
             self.core.delete(copy)
 
@@ -456,6 +458,31 @@ class EndToEnd(unittest.TestCase):
             finally:
                 empty.diag.close()
                 empty.db.close()
+
+    def test_several_lines_per_invoice(self):
+        """Cada línea de detalle es una transacción con su descripción: no se asume una sola por factura."""
+        items = [{"descripcion": "CABLE UTP CAT6"}, {"descripcion": "SERVICIO DE INSTALACION\nPOR PUNTO DE RED"}, {"descripcion": "CONECTOR RJ45"}]
+        self.assertEqual(extract.glosa_text(items), "1) CABLE UTP CAT6\n2) SERVICIO DE INSTALACION\nPOR PUNTO DE RED\n3) CONECTOR RJ45")
+        self.assertEqual(extract.glosa_text(items[:1]), "CABLE UTP CAT6")  # una sola: tal cual, sin numerar
+        self.assertEqual(extract.glosa_text([]), "")
+        sha, truth = self.shas["limpia.png"]
+        copy = self.core.add("tres_lineas.png", make_samples.png(make_samples.render(truth).convert("L").rotate(0.2)))[0]["sha"]
+        try:
+            self.core.enqueue([copy])
+            self.core.wait()
+            self.core.validate(copy, truth, {}, "t", items=[{"cantidad": "1", "descripcion": i["descripcion"], "importe": "1.00"} for i in items])
+            row = next(r for r in self.core.summary()[0] if r["sha"] == copy)
+            self.assertEqual(row["lineas"], 3)
+            self.assertTrue(row["descripcion"].startswith("1) CABLE UTP CAT6\n2) SERVICIO"))
+            wb = load_workbook(io.BytesIO(export.xlsx(self.core)))
+            det = [r for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "tres_lineas.png"]
+            self.assertEqual([(r[2], r[5]) for r in det], [(1, items[0]["descripcion"]), (2, items[1]["descripcion"]), (3, items[2]["descripcion"])])
+            head = [c.value for c in wb["Facturas"][1]]
+            fila = next(r for r in wb["Facturas"].iter_rows(values_only=True) if r[0] == "tres_lineas.png")
+            self.assertEqual(fila[head.index("lineas")], 3)
+            self.assertIn("2) SERVICIO DE INSTALACION", fila[head.index("descripcion")])
+        finally:
+            self.core.delete(copy)
 
     def test_rotations_per_engine(self):
         truth = make_samples.invoice(2)

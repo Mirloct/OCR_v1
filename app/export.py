@@ -9,6 +9,7 @@ from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from . import glosa, stats
+from . import extract
 from .extract import FIELDS, MONEY
 
 BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
@@ -32,8 +33,8 @@ def _corregida(doc, linea, texto):
 
 
 def _glosa(doc):
-    """Descripción de todas las líneas, tal cual: una línea de la factura por renglón de la celda."""
-    return "\n".join((i.get("descripcion") or "").strip() for i in doc["items"] if i.get("descripcion"))
+    """Descripción de la factura: una sola tal cual, o varias numeradas (una por línea de detalle)."""
+    return extract.glosa_text(doc["items"])
 
 
 def _docs(core):
@@ -149,9 +150,9 @@ def xlsx(core):
 
     with_, _copies = stats.repetidas(docs)
     resumen(wb, stats.compute(docs))
-    sheet("Facturas", ["archivo", "estado", "repetida_con"] + FIELDS + ["descripcion", "observaciones", "revisor", "sha256"],
+    sheet("Facturas", ["archivo", "estado", "repetida_con"] + FIELDS + ["lineas", "descripcion", "observaciones", "revisor", "sha256"],
           ([d["name"], "No se pudo leer" if d["error"] else _final(d)[1], "; ".join(with_.get(d["sha"], []))]
-           + [_final(d)[0].get(k) for k in FIELDS] + [_glosa(d),
+           + [_final(d)[0].get(k) for k in FIELDS] + [len(d["items"]), _glosa(d),
            "; ".join([d["error"]] if d["error"] else d["issues"] + _avisos(d)),
            (d["validation"] or {}).get("reviewer"), d["sha"]] for d in docs), MONEY, ("descripcion", "observaciones"))
     sheet("Detalle", ["archivo", "numero", "linea", "cantidad", "unidad", "descripcion", "valor_unitario", "importe", "origen", "sugerencia"],

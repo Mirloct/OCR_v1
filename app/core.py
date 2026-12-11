@@ -371,7 +371,7 @@ class Core:
             row = {"sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
                    "conflicts": 0 if val else conflicts, "issues": len(d["issues"]),
                    "engines": len(d["results"]), "failed": len(d["errors"]), "suggestions": len(d["suggestions"]),
-                   "descripcion": "\n".join(i.get("descripcion") or "" for i in d["items"]).strip(),
+                   "descripcion": extract.glosa_text(d["items"]), "lineas": len(d["items"]),
                    **{k: fields.get(k) for k in ("numero", "ruc_emisor", "emisor", "fecha_emision", "moneda", "total")}}
             if row["ruc_emisor"] and row["numero"]:
                 keys.setdefault((row["ruc_emisor"], row["numero"]), []).append(row)
