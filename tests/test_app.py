@@ -905,6 +905,23 @@ class EndToEnd(unittest.TestCase):
             core.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)", (a, 1.0, "t", json.dumps({"truth": {}})))
             self.assertIsNot(core.summary_cached(), s1)                  # una acción de la persona se ve al instante
 
+    def test_fast_mode_is_opt_in_and_only_skips_complete_digital_pdfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".pdf"))
+            sha = core.add(nombre, data)[0]["sha"]
+            nat = {"fields": {k: "x" for k in extract.CRITICAL}, "issues": [], "seconds": 1, "items": [],
+                   "cuotas": [], "evidence": {}, "text": "", "notes": []}
+            core.q("INSERT OR REPLACE INTO results VALUES(?,?,?,?,NULL)", (sha, "texto_nativo", 1.0, json.dumps(nat)))
+            self.assertFalse(core._omitir_por_modo_rapido(sha, "pdf", "ppocr_v6"))      # apagado: todos los modelos leen
+            core.config["modo_rapido_pdf_digital"] = True
+            self.assertTrue(core._omitir_por_modo_rapido(sha, "pdf", "ppocr_v6"))
+            self.assertFalse(core._omitir_por_modo_rapido(sha, "pdf", "texto_nativo"))  # el texto nativo nunca se omite
+            self.assertFalse(core._omitir_por_modo_rapido(sha, "xml", "ppocr_v6"))
+            nat["fields"]["total"] = None                                               # campo clave faltante: sí se lee con imagen
+            core.q("INSERT OR REPLACE INTO results VALUES(?,?,?,?,NULL)", (sha, "texto_nativo", 2.0, json.dumps(nat)))
+            self.assertFalse(core._omitir_por_modo_rapido(sha, "pdf", "ppocr_v6"))
+
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

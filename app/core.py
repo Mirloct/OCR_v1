@@ -238,6 +238,10 @@ class Core:
                 self.diag.event("motor_omitido", sha=sha, motor=eid)
                 self._mark(sha, eid)
                 return
+            if self._omitir_por_modo_rapido(sha, kind, eid):
+                self.diag.event("motor_omitido_rapido", sha=sha, motor=eid)
+                self._mark(sha, eid)
+                return
             # en documentos ya validados no se aplican reglas aprendidas: se medirían contra sí mismas
             extract.ACTIVE_RULES = {} if self.validation(sha) else self.diag.extra_patterns()
             extract.KNOWN_CODES = set() if self.validation(sha) else set(self.learned_codes())
@@ -262,6 +266,23 @@ class Core:
                    (sha, eid, time.time(), f"{type(e).__name__}: {e}"[:500]))
             self.diag.event("motor_error", sha=sha, motor=eid, segundos=round(time.perf_counter() - start, 3),
                             error=info)
+
+    def _omitir_por_modo_rapido(self, sha, kind, eid):
+        """Opción (apagada por defecto): en un PDF digital cuyo texto nativo ya dio los 6 campos clave sin observaciones,
+        los motores de imagen (que tardan segundos por página) se omiten. Con `modo_rapido_pdf_digital` en false
+        todos los modelos leen todos los documentos, como siempre. Lo validado por una persona nunca se omite."""
+        if not self.config.get("modo_rapido_pdf_digital", False) or kind != "pdf":
+            return False
+        if not isinstance(self.registry[eid], eng.OcrEngine) or self.validation(sha):
+            return False
+        row = self.q("SELECT data FROM results WHERE sha=? AND engine='texto_nativo' AND error IS NULL", (sha,))
+        if not row or not row[0][0]:
+            return False
+        try:
+            nat = json.loads(row[0][0])
+        except ValueError:
+            return False
+        return all(nat["fields"].get(k) is not None for k in extract.CRITICAL) and not nat.get("issues")
 
     def _mark(self, sha, eid):
         self.q("INSERT OR REPLACE INTO marks VALUES(?,?,?)", (sha, eid, self.versions()[eid]))

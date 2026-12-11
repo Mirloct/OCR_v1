@@ -13,3 +13,12 @@
 ## Lo que NO se tocó (y por qué)
 - Siguen activos **todos** los motores; no se omite ninguno. El tiempo restante es OCR puro (≈ varios segundos por motor y página en CPU, EasyOCR el más lento), así que 150 facturas siguen tomando decenas de minutos; la diferencia es que la página responde, el avance se ve y las facturas se pueden revisar según terminan.
 - Idea no implementada por tu regla de «todos los modelos siempre activos»: omitir los motores de imagen en PDF con texto digital completo (la mayor aceleración posible).
+
+## Modo rápido para PDF digitales (opcional, apagado por defecto)
+
+Los motores de imagen (PP-OCR, PP-OCR realce, EasyOCR, docTR) tardan segundos por página y son lo que más pesa en un lote grande. En un PDF digital el texto nativo ya suele dar todos los campos.
+
+- Se activa con `"modo_rapido_pdf_digital": true` en `config.json`. Por defecto es `false`: todos los modelos leen todos los documentos.
+- Con el modo activo, un motor de imagen se omite **solo** si el documento es PDF, el texto nativo ya dio los 6 campos clave (número, RUC emisor, RUC receptor, fecha, moneda, total) y no tiene observaciones.
+- Nunca se omite el texto nativo, ni nada en XML/Excel/imágenes, ni en facturas ya revisadas. Si falta un campo clave, los motores de imagen leen como siempre.
+- Cada omisión queda en el registro de diagnóstico (`motor_omitido_rapido`). Los modelos siguen activos y disponibles; para leer un documento con todos, desactiva el modo y usa «Reprocesar».
