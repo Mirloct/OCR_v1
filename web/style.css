@@ -84,3 +84,9 @@ tr.off td{opacity:.55}
 
 input.numitem{padding:4px 6px;text-align:right;font:inherit;border:1px solid var(--line);border-radius:4px}
 input.numitem:first-child{text-align:left}
+
+.filtros{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:8px 0}
+.filtros fieldset{border:1px solid var(--line);border-radius:6px;padding:2px 8px 4px;margin:0}
+.filtros legend{font-size:11px;color:var(--muted);padding:0 4px}
+.filtros .chip{margin-right:10px;font-size:13px;cursor:pointer;white-space:nowrap}
+.filtros input[type=search]{padding:5px 8px;min-width:210px}

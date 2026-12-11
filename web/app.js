@@ -6,7 +6,7 @@ const el = (tag, props = {}, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-    else if (k === "text") n.textContent = v; else n.setAttribute(k, v);
+    else if (k === "text") n.textContent = v; else if (v === false) continue; else n.setAttribute(k, v === true ? "" : v);
   }
   n.append(...kids.filter(k => k !== null && k !== undefined));
   return n;
@@ -74,6 +74,37 @@ function renderEngines() {
   }), ...state.notes.map(n => el("p", {class: "muted", text: n})));
 }
 
+// Filtros múltiples: dentro de un grupo basta una opción marcada (O); entre grupos deben cumplirse todos (Y)
+const GRUPOS = [
+  ["Confianza", [["alta", "Alta"], ["media", "Media"], ["baja", "Baja"], ["verificada", "Verificada"]], x => x.nivel_conf],
+  ["Revisión", [["pendiente", "Por revisar"], ["validado", "Revisada"], ["error", "Con error"]], x => x.status === "fallido" ? "error" : x.status],
+  ["Marcas", [["conflicto", "Con conflicto"], ["copia", "Copia de otra"], ["alertas", "Con alertas"], ["palabras", "Palabras por revisar"]],
+    x => [x.conflicts && "conflicto", x.is_copy && "copia", (x.issues || x.failed) && "alertas", x.suggestions && "palabras"].filter(Boolean)],
+  ["Tipo", null, x => x.kind],
+];
+const filtros = new Map(GRUPOS.map(g => [g[0], new Set()]));
+let textoFiltro = "";
+const pasaFiltros = x => (!textoFiltro || (x.name || "").toLowerCase().includes(textoFiltro)) && GRUPOS.every(([n, , val]) => {
+  const sel = filtros.get(n); if (!sel.size) return true;
+  const v = val(x); return (Array.isArray(v) ? v : [v]).some(k => sel.has(k));
+});
+function renderFiltros(d) {
+  const grupos = GRUPOS.map(([n, ops, val]) => {
+    const opciones = ops || [...new Set(d.map(val).filter(Boolean))].sort().map(k => [k, k]);
+    for (const k of [...filtros.get(n)]) if (!opciones.some(o => o[0] === k)) filtros.get(n).delete(k);
+    return el("fieldset", {}, el("legend", {text: n, ...(n === "Confianza" ? {title: CONFHELP} : {})}), ...opciones.map(([k, t]) => el("label", {class: "chip"},
+      el("input", {type: "checkbox", checked: filtros.get(n).has(k), onchange: e => { e.target.checked ? filtros.get(n).add(k) : filtros.get(n).delete(k); renderDocs(); }}), " " + t)));
+  });
+  const activo = textoFiltro || [...filtros.values()].some(s => s.size);
+  const caja = $("filtros").querySelector("input[type=search]");
+  const busca = caja || el("input", {type: "search", placeholder: "Buscar por nombre de archivo…", "aria-label": "Buscar archivo",
+    oninput: e => { textoFiltro = e.target.value.trim().toLowerCase(); renderDocs(); }});
+  const enfocado = document.activeElement === busca;
+  $("filtros").replaceChildren(busca, ...grupos, el("button", {class: "btn ghost", type: "button", hidden: !activo, text: "Quitar filtros", onclick: () => {
+    filtros.forEach(s => s.clear()); textoFiltro = ""; busca.value = ""; renderDocs(); }}),
+    el("span", {class: "muted", text: activo ? `${d.filter(pasaFiltros).length} de ${d.length} archivos` : ""}));
+  if (enfocado) busca.focus();
+}
 function renderDocs() {
   const d = state.docs;
   const kpi = (v, t) => el("div", {class: "kpi"}, el("b", {text: v}), el("span", {class: "muted", text: t}));
@@ -85,8 +116,8 @@ function renderDocs() {
     kpi(d.filter(x => x.conflicts).length, "con campos en conflicto"),
     kpi(d.filter(x => x.is_copy).length, "copias de otra factura"),
     kpi(d.filter(x => x.status === "error" || x.status === "fallido").length, "no se pudieron leer"));
-  const only = $("conffilter").value;
-  const shown = only ? d.filter(x => x.nivel_conf === only) : d;
+  renderFiltros(d);
+  const shown = d.filter(pasaFiltros);
   table($("docs"), ["Archivo", "Tipo", "Revisión", "Confianza", "Campos a revisar", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
     shown.map(x => el("tr", {class: "click", onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
       x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]),
@@ -425,8 +456,6 @@ $("remove").onclick = guard(async () => {
   await api("delete", {sha: doc.sha}); doc = null; await refresh(); tab("ingesta");
 });
 $("additem").onclick = () => { if (!doc) return; syncItems(); work.push({cantidad: null, unidad: null, descripcion: "", valor_unitario: null, importe: null}); touched = true; renderItems(); };
-$("conffilter").parentElement.title = CONFHELP;
-$("conffilter").onchange = () => renderDocs();
 $("purge").onclick = guard(async () => {
   const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};
   if (!confirm("Se vaciará la lista de facturas, sus archivos y sus resultados.\n\nSe CONSERVA lo aprendido: " +
