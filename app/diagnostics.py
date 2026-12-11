@@ -171,6 +171,7 @@ class Diagnostics:
             except OSError:
                 pass
             if rules:
+                (self.dir / "plantillas.json").unlink(missing_ok=True)
                 for r in self.rules()["reglas"]:
                     self.rule_log("eliminada", r, motivo="reinicio del aprendizaje")
             for name in ("reporte_rca.md",) + (("reglas_aprendidas.json",) if rules else ()):
@@ -179,6 +180,22 @@ class Diagnostics:
     # ---------- reglas aprendidas
     def rules(self):
         return _read_json(self.dir / "reglas_aprendidas.json", {"version": 0, "reglas": [], "descartadas": []})
+
+    # ---------- plantillas por emisor: dónde está cada campo en la factura de ese RUC (según las zonas que marcaste)
+    def templates(self):
+        return _read_json(self.dir / "plantillas.json", {})
+
+    def set_template(self, ruc, regions):
+        if not ruc or not regions:
+            return
+        with self.lock:
+            tpl = self.templates()
+            mine = tpl.setdefault(ruc, {})
+            for field, r in regions.items():
+                n = mine.get(field, {}).get("n", 0) + 1
+                mine[field] = {"p": r["p"], "box": r["box"], "n": n, "fecha": time.strftime("%Y-%m-%d %H:%M")}
+            _write_json(self.dir / "plantillas.json", tpl)
+        self.event("plantilla_actualizada", ruc=ruc, campos=sorted(regions))
 
     def extra_patterns(self, rules=None):
         out = defaultdict(list)
@@ -239,12 +256,13 @@ class Diagnostics:
         """validated: [(sha, truth, [motores])]. Propone etiquetas y acepta solo sin regresiones."""
         with self.learn_lock:
             corpus = []
-            for sha, truth, engine_ids in validated:
+            for sha, truth, engine_ids, *resto in validated:
+                regions = resto[0] if resto else {}
                 for eid in engine_ids:
                     rec = self.reading(sha, eid)
                     segs = ((rec or {}).get("resultado") or {}).get("segments")
                     if segs:
-                        corpus.append((sha, eid, truth, segs))
+                        corpus.append((sha, eid, truth, segs, regions or {}))
             rules = self.rules()
             known = {(r["campo"], r["patron"]) for r in rules["reglas"]} | {tuple(x) for x in rules["descartadas"]}
             parse = lambda segs, extra: extract.parse_fields(segs, extra)[0]
@@ -253,10 +271,15 @@ class Diagnostics:
             extra = self.extra_patterns(rules)
             base = [hits(parse(c[3], extra), c[2]) for c in corpus]
             candidates = Counter()
-            for i, (sha, eid, truth, segs) in enumerate(corpus):
+            for i, (sha, eid, truth, segs, regions) in enumerate(corpus):
                 wrong = [k for k in LEARNABLE if truth.get(k) and k not in base[i]]
                 if not wrong:
                     continue
+                for field in wrong:  # la zona que marcaste dice dónde estaba la respuesta: su etiqueta es la mejor pista
+                    if regions.get(field):
+                        label = _label_near(segs, regions[field])
+                        if label:
+                            candidates[(field, label)] += 2
                 for row in extract.group_rows(segs):
                     for field in wrong:
                         label = _label_before(row, field, truth[field])
@@ -431,6 +454,31 @@ def skeleton(text):
     """Disposición de una fila sin su contenido: solo quedan palabras genéricas de comprobante."""
     return re.sub(r"[^\W_]+", lambda m: m.group(0) if fold(m.group(0)) in VOCABULARY
                   else re.sub(r"\d", "9", re.sub(r"[^\W\d_]", "A", m.group(0))), text)[:200]
+
+
+def _inside(s, p, box):
+    cx, cy = (s["x0"] + s["x1"]) / 2, (s["y0"] + s["y1"]) / 2
+    return s.get("p") == p and box[0] <= cx <= box[2] and box[1] <= cy <= box[3]
+
+
+def _label_near(segs, region):
+    """Etiqueta de un campo según la zona marcada: el texto a su izquierda en la misma fila o, si no hay, el de arriba."""
+    p, box = region["p"], region["box"]
+    inside = [s for s in segs if _inside(s, p, box)]
+    if not inside:
+        return None
+    cy = sum((s["y0"] + s["y1"]) / 2 for s in inside) / len(inside)
+    h = max(max(s["y1"] - s["y0"] for s in inside), 1e-3)
+
+    def words(found):
+        text = extract.fold(" ".join(s["t"] for s in sorted(found, key=lambda s: s["x0"])).rstrip(" :.-"))
+        label = " ".join(w.strip(".") for w in re.findall(r"[A-Z][A-Z.]*", text)[-4:]).strip()
+        return label if 4 <= len(label.replace(" ", "")) <= 40 else None
+    left = [s for s in segs if s.get("p") == p and s["x1"] <= box[0] + 0.01 and abs((s["y0"] + s["y1"]) / 2 - cy) < 0.6 * h]
+    left = [s for s in left if box[0] - s["x1"] < 0.35]  # cerca: una etiqueta lejana no es de este valor
+    above = [s for s in segs if s.get("p") == p and s["y1"] <= box[1] + 0.01 and 0 < cy - (s["y0"] + s["y1"]) / 2 < 4 * h
+             and s["x0"] < box[2] and s["x1"] > box[0]]
+    return words(left) or words(above)
 
 
 def _label_before(row, field, truth):

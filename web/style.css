@@ -98,3 +98,14 @@ input.numitem:first-child{text-align:left}
 .cmptxt{max-height:40vh;overflow:auto;background:#fafafa;padding:6px;font-size:12px;white-space:pre-wrap}
 .cmpcol table th{text-align:left;color:var(--muted);font-weight:500;padding-right:10px}
 td.dif{color:#b3261e;font-weight:600}
+
+#zonas,#sel{position:absolute;inset:0;pointer-events:none}
+#zonas .zona{position:absolute;border:2px dashed #1769aa;background:rgba(23,105,170,.08)}
+#zonas .zona span{position:absolute;top:-1.35em;left:-2px;background:#1769aa;color:#fff;font-size:10px;padding:0 4px;white-space:nowrap}
+#sel{inset:auto;display:none;border:2px solid #d81b60;background:rgba(216,27,96,.15)}
+#stage.marcando{cursor:crosshair;outline:3px solid #d81b60}
+#stage.marcando #img{-webkit-user-drag:none;user-select:none}
+.zonabtn{display:block;margin-top:4px;font-size:12px}.zonabtn.on{background:#d81b60;color:#fff}
+.cand.zona small,.cand.leido small{color:#1769aa}
+
+#docs tr.sel{background:#eaf3fb}#docs input[type=checkbox]{width:16px;height:16px;cursor:pointer}

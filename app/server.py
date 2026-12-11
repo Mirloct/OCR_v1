@@ -164,7 +164,7 @@ def make_handler(core, token):
                     # siempre todos los motores disponibles: la web no puede elegir un subconjunto
                     shas = data.get("shas")
                     n = core.enqueue(shas, None, bool(data.get("force")),
-                                     include_validated=bool(shas) and len(shas) == 1 and bool(data.get("force")))  # solo «Reprocesar este»
+                                     include_validated=bool(data.get("incluir_revisadas")) and bool(data.get("force")))  # solo «Reprocesar este»
                     en_curso = core.progress["total"] - core.progress["done"] - n
                     core.actividad("proceso", ("Procesamiento iniciado: " if en_curso <= 0 else f"Ya había un procesamiento en curso: se puso en cola detrás ({en_curso} tareas por terminar). ")
                                    + f"{n} tareas en cola" if n else "Procesar: no había nada pendiente")
@@ -175,8 +175,10 @@ def make_handler(core, token):
                     return self.send(200, {"ok": True})
                 if url.path == "/api/validate":
                     core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
-                                  data.get("note", ""), background=True, items=data.get("items"))
+                                  data.get("note", ""), background=True, items=data.get("items"), regions=data.get("regions"))
                     return self.send(200, {"ok": True})
+                if url.path == "/api/zona":
+                    return self.send(200, {"zonas": core.zona(data["sha"], {data["field"]: {"p": data["page"], "box": data["box"]}})})
                 if url.path == "/api/learn":
                     n = len(core.learn())
                     core.actividad("reglas", f"Búsqueda de mejoras: {n} regla(s) nueva(s)")

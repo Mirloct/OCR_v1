@@ -469,7 +469,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(wb.sheetnames[0], "Resumen")
             self.assertTrue(any(n.startswith("xl/charts/chart") for n in zipfile.ZipFile(io.BytesIO(data)).namelist()))
             detalle = [r for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "copia_de_limpia.png"]
-            self.assertEqual(detalle[0][5], glosa)
+            self.assertEqual(detalle[0][6], glosa)
             head = [c.value for c in wb["Facturas"][1]]
             fila = next(r for r in wb["Facturas"].iter_rows(values_only=True) if r[0] == "copia_de_limpia.png")
             self.assertEqual(fila[head.index("descripcion")], glosa)
@@ -499,7 +499,7 @@ class EndToEnd(unittest.TestCase):
                                items=[{"descripcion": e, "importe": "1.00"} for e in evil])
             wb = load_workbook(io.BytesIO(export.xlsx(self.core)))
             self.assertFalse([c for ws in wb for row in ws.iter_rows() for c in row if c.data_type == "f"])
-            got = [r[5] for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "evil.png"]
+            got = [r[6] for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "evil.png"]
             self.assertEqual(got, evil)  # tal cual, aunque parezca fórmula
             csv = export.csv_bytes(self.core).decode("utf-8-sig")
             import csv as csvmod
@@ -539,7 +539,7 @@ class EndToEnd(unittest.TestCase):
             self.assertTrue(row["descripcion"].startswith("1) CABLE UTP CAT6\n2) SERVICIO"))
             wb = load_workbook(io.BytesIO(export.xlsx(self.core)))
             det = [r for r in wb["Detalle"].iter_rows(values_only=True) if r[0] == "tres_lineas.png"]
-            self.assertEqual([(r[2], r[5]) for r in det], [(1, items[0]["descripcion"]), (2, items[1]["descripcion"]), (3, items[2]["descripcion"])])
+            self.assertEqual([(r[2], r[6]) for r in det], [(1, items[0]["descripcion"]), (2, items[1]["descripcion"]), (3, items[2]["descripcion"])])
             head = [c.value for c in wb["Facturas"][1]]
             fila = next(r for r in wb["Facturas"].iter_rows(values_only=True) if r[0] == "tres_lineas.png")
             self.assertEqual(fila[head.index("lineas")], 3)
@@ -745,6 +745,57 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(core.q("SELECT sha, engine, ts FROM results WHERE sha=?", (a,)), antes)
             core.enqueue([a], None, True, include_validated=True); core.wait()   # «Reprocesar este» sí es explícito
             self.assertIn(a, visto)
+
+    def test_product_code_column_is_separated_from_description(self):
+        seg = lambda t, y: {"t": t, "x0": .1, "x1": .9, "y0": y, "y1": y + .02, "p": 1}
+        rows = [("Cantidad Unidad Código Descripción Valor Unitario Importe", .1), ("2 UNIDAD SERV001 Servicio de mantenimiento 50.00 100.00", .2),
+                ("1 UNIDAD SERV001 Alquiler de equipo 80.00 80.00", .25), ("OP. GRAVADAS 180.00", .4)]
+        items = extract.parse_fields([seg(t, y) for t, y in rows])[2]
+        self.assertEqual([(i["codigo"], i["descripcion"]) for i in items], [("SERV001", "Servicio de mantenimiento"), ("SERV001", "Alquiler de equipo")])
+        # sin columna «Código» la primera palabra sigue siendo descripción
+        sin = [("Cantidad Unidad Descripción Valor Unitario Importe", .1), ("2 UNIDAD SERVICIO MENSUAL 50.00 100.00", .2), ("OP. GRAVADAS 100.00", .4)]
+        self.assertEqual(extract.parse_fields([seg(t, y) for t, y in sin])[2][0]["codigo"], None)
+        try:  # un código ya confirmado corrige una lectura con un carácter dañado
+            extract.KNOWN_CODES = {"SERV001"}
+            dañado = [(t.replace("SERV001", "5ERV001"), y) for t, y in rows]
+            self.assertEqual(extract.parse_fields([seg(t, y) for t, y in dañado])[2][0]["codigo"], "SERV001")
+        finally:
+            extract.KNOWN_CODES = set()
+        self.assertEqual(Core._clean_items([{"codigo": "A1", "descripcion": "x"}])[0]["codigo"], "A1")
+
+    def test_marked_zone_reads_text_and_teaches(self):
+        from app import diagnostics
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            name, data, truth = make_samples.build()[0]
+            sha = core.add(name, data)[0]["sha"]
+            core.enqueue([sha]); core.wait()
+            segs = core._segments(sha)
+            self.assertTrue(segs)
+            eid, ss = next(iter(segs.items()))
+            hit = next(s for s in ss if extract.normalize("ruc_emisor", s["t"]))        # un segmento que es un RUC
+            box = [hit["x0"] - .005, hit["y0"] - .005, hit["x1"] + .005, hit["y1"] + .005]
+            got = core.zona(sha, {"ruc_emisor": {"p": hit["p"], "box": box}})["ruc_emisor"]
+            self.assertEqual(got["valor"], extract.normalize("ruc_emisor", hit["t"]))
+            with self.assertRaises(ValueError):
+                core.zona(sha, {"total": {"p": 1, "box": "mal"}})
+            self.assertEqual(core.zona(sha, {"total": {"p": 1, "box": [.5, .5, .4, .4]}}), {})   # zona invertida: se ignora
+            ruc = got["valor"]
+            core.validate(sha, {"ruc_emisor": ruc}, {}, "Marc", regions={"ruc_emisor": {"p": hit["p"], "box": box}})
+            self.assertIn("ruc_emisor", core.diag.templates()[ruc])
+            self.assertEqual(core.validation(sha)["regions"]["ruc_emisor"]["p"], hit["p"])
+            # la plantilla del emisor vuelve a leer esa zona en una factura nueva del mismo RUC
+            core.diag.set_template(ruc, {"ruc_emisor": {"p": hit["p"], "box": box}})
+            self.assertEqual(core.diag.templates()[ruc]["ruc_emisor"]["n"], 2)
+            z = core._zonas_aprendidas(sha, {"ruc_emisor": {"value": ruc}})
+            self.assertEqual(z["ruc_emisor"]["valor"], ruc)
+            self.assertEqual(z["ruc_emisor"]["veces"], 2)
+            # etiqueta aprendida desde la zona: el texto a la izquierda en la misma fila
+            fake = [{"t": "FECHA DE EMISION :", "x0": .1, "x1": .3, "y0": .2, "y1": .22, "p": 1},
+                    {"t": "01/02/2026", "x0": .35, "x1": .5, "y0": .2, "y1": .22, "p": 1}]
+            self.assertEqual(diagnostics._label_near(fake, {"p": 1, "box": [.34, .19, .51, .23]}), "FECHA DE EMISION")
+            core.delete(learning=True)
+            self.assertEqual(core.diag.templates(), {})                                    # reiniciar aprendizaje borra las plantillas
 
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:

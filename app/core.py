@@ -2,6 +2,7 @@
 import hashlib
 import json
 import queue
+from collections import Counter
 import re
 import sqlite3
 import threading
@@ -213,10 +214,12 @@ class Core:
                 return
             # en documentos ya validados no se aplican reglas aprendidas: se medirían contra sí mismas
             extract.ACTIVE_RULES = {} if self.validation(sha) else self.diag.extra_patterns()
+            extract.KNOWN_CODES = set() if self.validation(sha) else set(self.learned_codes())
             try:
                 res = eng.execute(self.registry[eid], kind, self.file_bytes(sha), pages)
             finally:
                 extract.ACTIVE_RULES = {}
+                extract.KNOWN_CODES = set()
             self._record(sha, eid, res)
             res = {k: v for k, v in res.items() if k != "segments"}
             self.q("INSERT OR REPLACE INTO results VALUES(?,?,?,?,NULL)",
@@ -281,7 +284,8 @@ class Core:
     def learn(self):
         data = []
         for (sha,) in self.q("SELECT DISTINCT sha FROM validations"):
-            data.append((sha, self.validation(sha)["truth"], list(self.results_for(sha)[0])))
+            v = self.validation(sha)
+            data.append((sha, v["truth"], list(self.results_for(sha)[0]), v.get("regions") or {}))
         try:
             added = self.diag.learn(data)
         except Exception as e:
@@ -299,6 +303,16 @@ class Core:
             else:
                 errors[eid] = error
         return ok, errors
+
+    def learned_codes(self):
+        """Códigos de producto que ya confirmaste: sirven para separarlos de la descripción y corregir lecturas parecidas."""
+        mark = self.q("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM validations")[0]
+        if getattr(self, "_codes", (None,))[0] != mark:
+            codes = set()
+            for (data,) in self.q("SELECT data FROM validations"):
+                codes.update(str(i["codigo"]).strip() for i in json.loads(data).get("items") or [] if i.get("codigo"))
+            self._codes = (mark, codes)
+        return self._codes[1]
 
     def learned_words(self):
         """Palabras que ya confirmaste (descripciones y nombres validados): no se vuelven a sugerir."""
@@ -371,7 +385,20 @@ class Core:
                 "results": res, "errors": errors, "ensemble": voted, "issues": issues,
                 "items": items, "suggestions": suggestions, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],
                 "items_engine": "revisor" if items is not best_items[1]["items"] else best_items[0],
-                "validation": reviewed}
+                "validation": reviewed, "zonas": self._zonas_aprendidas(sha, voted) if not reviewed else {}}
+
+    def _zonas_aprendidas(self, sha, voted):
+        """Si ya revisaste facturas de este mismo emisor marcando zonas, se vuelve a leer esa zona en esta factura."""
+        try:
+            ruc = (voted.get("ruc_emisor") or {}).get("value")
+            tpl = self.diag.templates().get(ruc) if ruc and extract.valid_ruc(ruc) else None
+            if not tpl:
+                return {}
+            got = self.zona(sha, {k: {"p": t["p"], "box": t["box"]} for k, t in tpl.items()})
+            return {k: {**v, "veces": tpl[k]["n"]} for k, v in got.items() if v["valor"] is not None}
+        except Exception as e:  # una plantilla dañada no debe impedir abrir la factura
+            self.diag.event("error_plantilla", sha=sha, error=self.diag.error_info(e))
+            return {}
 
     def _apply_issuer_memory(self, voted):
         """Emisor ya validado antes (mismo RUC): propone su nombre y dirección confirmados."""
@@ -445,7 +472,7 @@ class Core:
             casos.append((d["confidence_ocr"]["global"]["p"], ok))
         return confianza.calibracion(casos)
 
-    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None):
+    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None, regions=None):
         d = self.document(sha)
         if not d or not d["results"]:
             raise ValueError("El documento no tiene resultados que validar")
@@ -463,10 +490,12 @@ class Core:
         previous = self.validation(sha)
         snapshot = (previous or {}).get("ensemble_at_review") or {k: v["value"] for k, v in d["ensemble"].items()}
         payload = {"truth": clean, "kind": d["kind"], "ensemble_at_review": snapshot, "note": str(note)[:1000],
-                   "items": self._clean_items(items),
+                   "items": self._clean_items(items), "regions": self._clean_regions(regions),
                    "chosen": {k: v for k, v in (chosen or {}).items() if k in extract.FIELDS and v in d["results"]}}
         self.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
                (sha, time.time(), str(reviewer)[:100], json.dumps(payload, ensure_ascii=False)))
+        if payload["regions"] and clean.get("ruc_emisor") and extract.valid_ruc(clean["ruc_emisor"]):
+            self.diag.set_template(clean["ruc_emisor"], payload["regions"])
         self.actividad("revision", f"Factura «{d['name']}» revisada por {str(reviewer)[:40] or 'sin nombre'}")
         self.diag.event("validacion", sha=sha, corregidos=[k for k, v in clean.items()
                         if extract.compare_key(k, v) != extract.compare_key(k, snapshot.get(k))])
@@ -474,6 +503,51 @@ class Core:
             threading.Thread(target=self.learn, daemon=True).start()
             return []
         return self.learn()
+
+    @staticmethod
+    def _clean_regions(regions):
+        """Zonas marcadas por el revisor: {campo: {p: página, box: [x0, y0, x1, y1]}} en fracciones de la página."""
+        out = {}
+        for k, r in (regions or {}).items():
+            try:
+                p, box = int(r["p"]), [min(1.0, max(0.0, float(v))) for v in r["box"]]
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("Zona no válida")
+            if k in extract.FIELDS and p >= 1 and len(box) == 4 and box[0] < box[2] and box[1] < box[3]:
+                out[k] = {"p": p, "box": [round(v, 4) for v in box]}
+        return out
+
+    def _segments(self, sha):
+        out = {}
+        for eid in self.results_for(sha)[0]:
+            segs = (((self.diag.reading(sha, eid) or {}).get("resultado")) or {}).get("segments")
+            if segs:
+                out[eid] = segs
+        return out
+
+    def zona(self, sha, pedidos, segments=None):
+        """Lee lo que hay dentro de zonas de la página. pedidos: {campo: {p, box}}. Devuelve, por campo,
+        el texto que leyó cada motor dentro de la zona y el valor más votado (ya normalizado)."""
+        from .diagnostics import _inside
+        segments = segments if segments is not None else self._segments(sha)
+        out = {}
+        for field, r in self._clean_regions(pedidos).items():
+            motores = {}
+            for eid, segs in segments.items():
+                found = [s for s in segs if _inside(s, r["p"], r["box"])]
+                if found:
+                    text = " ".join(row["text"].replace("   ", " ") for row in extract.group_rows(found))
+                    motores[eid] = {"texto": text, "valor": extract.normalize(field, text)}
+            votes = Counter()
+            for eid, m in motores.items():
+                if m["valor"] is not None:
+                    votes[extract.compare_key(field, m["valor"])] += 1 + 0.1 * (self.registry[eid].prior if eid in self.registry else 0)
+            best = None
+            if votes:
+                top = votes.most_common(1)[0][0]
+                best = next(m["valor"] for m in motores.values() if m["valor"] is not None and extract.compare_key(field, m["valor"]) == top)
+            out[field] = {"p": r["p"], "box": r["box"], "valor": best, "motores": motores}
+        return out
 
     @staticmethod
     def _clean_items(items):
@@ -486,7 +560,7 @@ class Core:
         for i in items:
             if not isinstance(i, dict):
                 raise ValueError("Ítems no válidos")
-            row = {k: (None if i.get(k) is None else extract.norm_nl(str(i[k]))) for k in ("cantidad", "unidad", "descripcion", "valor_unitario", "importe")}
+            row = {k: (None if i.get(k) is None else extract.norm_nl(str(i[k]))) for k in ("cantidad", "unidad", "codigo", "descripcion", "valor_unitario", "importe")}
             if any(v is not None and len(v) > 5000 for v in row.values()):
                 raise ValueError("Una descripción supera 5000 caracteres; no se recorta en silencio")
             if any((v or "").strip() for v in row.values()):  # una línea vacía no es una transacción

@@ -47,7 +47,7 @@
     <div id="kpis" class="kpis"></div>
     <div class="card">
       <div class="row spread">
-        <h2>Documentos</h2>
+        <h2>Documentos</h2><span><button id="reproc" class="btn" type="button" disabled title="Vuelve a leer solo las facturas marcadas con la casilla. Las ya revisadas no se tocan.">Reprocesar seleccionados (0)</button> <small id="selinfo" class="muted"></small></span>
         <span class="muted" style="font-size:12px">Cada exportación se guarda también en la carpeta <b>outputs/</b> del proyecto.</span>
         <div class="row">
           <a class="btn" data-export="xlsx">Excel consolidado</a>
@@ -74,7 +74,7 @@
       <div class="card viewer">
         <div class="row"><span id="pageinfo" class="muted"></span><button id="pprev" class="btn ghost">página ‹</button>
           <button id="pnext" class="btn ghost">página ›</button><button id="zoom" class="btn ghost">zoom</button></div>
-        <div id="canvas"><div id="stage"><img id="img" alt="Documento original"><div id="hl"></div></div><pre id="astext" hidden></pre></div>
+        <div id="canvas"><div id="stage"><img id="img" alt="Documento original"><div id="zonas"></div><div id="hl"></div><div id="sel"></div></div><pre id="astext" hidden></pre></div>
       </div>
       <div class="card">
         <div id="docconf" class="row"></div>

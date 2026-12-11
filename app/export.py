@@ -178,8 +178,8 @@ def xlsx(core):
           ([d["name"], k, c["p"], c["nivel"].capitalize(), "; ".join(c["motivos"])]
            for d in docs if d.get("confidence") for k, c in d["confidence"]["campos"].items() if c["p"] is not None
            or k in __import__("app.confianza", fromlist=["x"]).CLAVE_CRITICA), (), ("motivos",))
-    sheet("Detalle", ["archivo", "numero", "linea", "cantidad", "unidad", "descripcion", "valor_unitario", "importe", "origen", "sugerencia"],
-          ([d["name"], _final(d)[0].get("numero"), n, i.get("cantidad"), i.get("unidad"), i.get("descripcion"),
+    sheet("Detalle", ["archivo", "numero", "linea", "cantidad", "unidad", "codigo", "descripcion", "valor_unitario", "importe", "origen", "sugerencia"],
+          ([d["name"], _final(d)[0].get("numero"), n, i.get("cantidad"), i.get("unidad"), i.get("codigo"), i.get("descripcion"),
             i.get("valor_unitario"), i.get("importe"), d["items_engine"],
             _corregida(d, n - 1, i.get("descripcion"))]
            for d in docs for n, i in enumerate(d["items"], 1)),

@@ -50,7 +50,7 @@ function toast(msg) {
 const label = id => id === "comite" ? "Comité (votación)" : (state.engines.find(e => e.id === id)?.label || id);
 const pct = v => v === null || v === undefined ? "—" : (100 * v).toFixed(1) + " %";
 const table = (node, head, rows) => node.replaceChildren(
-  el("thead", {}, el("tr", {}, ...head.map(h => el("th", {text: h})))), el("tbody", {}, ...rows));
+  el("thead", {}, el("tr", {}, ...head.map(h => h instanceof Node ? el("th", {}, h) : el("th", {text: h})))), el("tbody", {}, ...rows));
 const cells = values => values.map(v => v instanceof Node ? el("td", {}, v) : el("td", {text: v ?? "—"}));
 const tag = (cls, text, title) => el("span", {class: "tag " + cls, text, ...(title ? {title} : {})});
 // Misma factura (RUC + serie-número) en otro archivo: aquí se dice cuál, y cuál es la original
@@ -103,6 +103,7 @@ const GRUPOS = [
     x => [x.conflicts && "conflicto", x.is_copy && "copia", (x.issues || x.failed) && "alertas", x.suggestions && "palabras"].filter(Boolean)],
   ["Tipo", null, x => x.kind],
 ];
+const seleccion = new Set();  // facturas marcadas con la casilla para reprocesar
 const filtros = new Map(GRUPOS.map(g => [g[0], new Set()]));
 let textoFiltro = "";
 const pasaFiltros = x => (!textoFiltro || (x.name || "").toLowerCase().includes(textoFiltro)) && GRUPOS.every(([n, , val]) => {
@@ -126,6 +127,15 @@ function renderFiltros(d) {
     el("span", {class: "muted", text: activo ? `${d.filter(pasaFiltros).length} de ${d.length} archivos` : ""}));
   if (enfocado) busca.focus();
 }
+// Orden de revisión: primero las pendientes con MÁS desconfianza (menor confianza; a igualdad, más campos por revisar);
+// después las ya revisadas. Así «siguiente» siempre lleva a lo más urgente.
+const desconfianza = x => 1 - (x.confianza ?? 0);
+function colaRevision() {
+  const ok = state.docs.filter(x => !x.error);
+  const pend = ok.filter(x => x.status === "pendiente").sort((a, b) =>
+    desconfianza(b) - desconfianza(a) || (b.conf_debiles || []).length - (a.conf_debiles || []).length || a.name.localeCompare(b.name));
+  return [...pend, ...ok.filter(x => x.status !== "pendiente" && x.status !== "validado"), ...ok.filter(x => x.status === "validado")];
+}
 function renderDocs() {
   const d = state.docs;
   const kpi = (v, t) => el("div", {class: "kpi"}, el("b", {text: v}), el("span", {class: "muted", text: t}));
@@ -139,8 +149,17 @@ function renderDocs() {
     kpi(d.filter(x => x.status === "error" || x.status === "fallido").length, "no se pudieron leer"));
   renderFiltros(d);
   const shown = d.filter(pasaFiltros);
-  table($("docs"), ["Archivo", "Tipo", "Revisión", "Confianza", "Campos a revisar", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
-    shown.map(x => el("tr", {class: "click", onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
+  for (const k of [...seleccion]) if (!d.some(x => x.sha === k)) seleccion.delete(k);
+  const todos = el("input", {type: "checkbox", title: "Seleccionar / quitar todos los que se ven", "aria-label": "Seleccionar todos",
+    onchange: e => { shown.forEach(x => e.target.checked ? seleccion.add(x.sha) : seleccion.delete(x.sha)); renderDocs(); }});
+  todos.checked = shown.length > 0 && shown.every(x => seleccion.has(x.sha));
+  const n = seleccion.size, rev = d.filter(x => seleccion.has(x.sha) && x.status === "validado").length;
+  $("reproc").textContent = `Reprocesar seleccionados (${n})`; $("reproc").disabled = !n;
+  $("selinfo").textContent = n ? (rev ? `${rev} ya revisada(s) no se tocarán` : "") : "";
+  table($("docs"), [todos, "Archivo", "Tipo", "Revisión", "Confianza", "Campos a revisar", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
+    shown.map(x => el("tr", {class: "click" + (seleccion.has(x.sha) ? " sel" : ""), onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
+      el("input", {type: "checkbox", "aria-label": "Seleccionar " + x.name, ...(seleccion.has(x.sha) ? {checked: true} : {}),
+        onclick: e => e.stopPropagation(), onchange: e => { e.target.checked ? seleccion.add(x.sha) : seleccion.delete(x.sha); renderDocs(); }}),
       x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]),
       x.nivel_conf ? conf({nivel: x.nivel_conf, p: x.confianza, motivos: x.conf_motivos, explicacion: x.conf_texto}) : "—",
       x.status === "validado" ? "—" : (x.conf_debiles || []).map(f => NAME[f]).join(", ") || "—", repeated(x),
@@ -149,7 +168,8 @@ function renderDocs() {
       x.error || [x.conflicts ? "conflictos: " + x.conflicts : "", x.issues ? "observaciones: " + x.issues : "", x.suggestions ? "palabras por revisar: " + x.suggestions : "",
         x.failed ? "motores con fallo: " + x.failed : ""].filter(Boolean).join(" · ") || "—"]))));
   const sel = $("pick");
-  sel.replaceChildren(...d.filter(x => !x.error).map(x => el("option", {value: x.sha, text: `${x.status === "validado" ? "✓ " : ""}${x.name}`})));
+  sel.replaceChildren(...colaRevision().map(x => el("option", {value: x.sha,
+    text: `${x.status === "validado" ? "✓ " : x.confianza != null ? Math.round(100 * x.confianza) + "% · " : ""}${x.name}`})));
   if (doc) sel.value = doc.sha;
 }
 
@@ -317,11 +337,12 @@ async function load(sha) {
   doc = await api("doc/" + sha);
   page = 1; touched = false;
   $("pick").value = sha; $("saved").textContent = ""; $("note").value = doc.validation?.note || "";
-  showPage(); renderFields();
+  regions = JSON.parse(JSON.stringify(doc.validation?.regions || {})); zonaActiva = null; $("stage").classList.remove("marcando");
+  showPage(); renderFields(); pintarZonas();
 }
 
 async function showPage() {
-  $("hl").style.display = "none";
+  $("hl").style.display = "none"; pintarZonas();
   $("pageinfo").textContent = doc.kind === "fila" ? "Fila de listado" : doc.pages ? `Página ${page} de ${doc.pages}` : "XML (sin imagen)";
   const img = $("img"), txt = $("astext");
   const textual = !["pdf", "image"].includes(doc.kind);
@@ -369,8 +390,8 @@ const celda = (n, campo, i, ancho, ayuda) => el("input", {class: "numitem", "dat
   "aria-label": campo.replace("_", " ") + " de la línea " + (n + 1), style: `width:${ancho}`, inputmode: ["cantidad", "valor_unitario", "importe"].includes(campo) ? "decimal" : "text",
   oninput: () => { touched = true; }});
 function renderItems() {
-  table($("items"), ["Cant.", "Unidad", "Descripción (tal cual la factura)", "V. unitario", "Importe", ""],
-    [...work.map((i, n) => el("tr", {}, ...cells([celda(n, "cantidad", i, "5em", "Cantidad"), celda(n, "unidad", i, "5em", "Unidad"),
+  table($("items"), ["Cant.", "Unidad", "Código", "Descripción (tal cual la factura)", "V. unitario", "Importe", ""],
+    [...work.map((i, n) => el("tr", {}, ...cells([celda(n, "cantidad", i, "5em", "Cantidad"), celda(n, "unidad", i, "5em", "Unidad"), celda(n, "codigo", i, "8em", "Código del producto (columna aparte; no va en la descripción)"),
         el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || "", oninput: () => { touched = true; }}),
         celda(n, "valor_unitario", i, "7em", "Valor unitario: corrígelo si se leyó mal"), celda(n, "importe", i, "7em", "Importe de la línea: corrígelo si se leyó mal"),
         el("button", {class: "btn danger", type: "button", title: "Esta línea no existe en la factura: quitarla", text: "Quitar línea", onclick: () => {
@@ -381,6 +402,62 @@ function renderItems() {
      ...doc.cuotas.map(c => el("tr", {}, ...cells(["Cuota " + c.numero, "", "vence " + c.fecha, "", c.importe, ""])))]);
   $("itemsinfo").textContent = work.length ? `${work.length} línea(s) de detalle. Quita las que no sean una transacción real.` : "Sin líneas de detalle.";
 }
+// ---- zonas: el revisor marca sobre la imagen dónde está la respuesta de un campo
+let regions = {};            // campo → {p, box} de ESTA factura (se guardan al validar)
+const FILAS = {};            // campo → controles de su fila
+let zonaActiva = null;       // campo que se está marcando
+function verZona(p, box, clase) {
+  if (p !== page) { page = p; showPage(); }
+  const hl = $("hl"), [x0, y0, x1, y1] = box;
+  Object.assign(hl.style, {display: "block", left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%"});
+  $("canvas").scrollTop = Math.max(0, y0 * $("img").clientHeight - $("canvas").clientHeight / 3);
+}
+function pintarZonas() {
+  const capa = $("zonas");
+  capa.replaceChildren(...Object.entries(regions).filter(([, r]) => r.p === page).map(([f, r]) => el("div", {class: "zona", title: NAME[f],
+    style: `left:${r.box[0] * 100}%;top:${r.box[1] * 100}%;width:${(r.box[2] - r.box[0]) * 100}%;height:${(r.box[3] - r.box[1]) * 100}%`}, el("span", {text: NAME[f]}))));
+}
+function activarZona(f, btn) {
+  if (!["pdf", "image"].includes(doc.kind)) { toast("Este documento no tiene imagen sobre la cual marcar"); return; }
+  zonaActiva = zonaActiva === f ? null : f;
+  document.querySelectorAll(".zonabtn").forEach(b => b.classList.toggle("on", b.dataset.field === zonaActiva));
+  $("stage").classList.toggle("marcando", !!zonaActiva);
+  if (zonaActiva) toast(`Arrastra un rectángulo sobre la imagen donde está «${NAME[f]}»`);
+}
+function iniciarZonas() {
+  const stage = $("stage"), sel = $("sel");
+  let ini = null;
+  const rel = e => { const r = stage.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
+  stage.addEventListener("mousedown", e => { if (!zonaActiva || e.button !== 0) return; e.preventDefault(); ini = rel(e); sel.style.display = "block"; });
+  stage.addEventListener("mousemove", e => {
+    if (!ini) return;
+    const [x, y] = rel(e);
+    Object.assign(sel.style, {left: Math.min(x, ini[0]) * 100 + "%", top: Math.min(y, ini[1]) * 100 + "%", width: Math.abs(x - ini[0]) * 100 + "%", height: Math.abs(y - ini[1]) * 100 + "%"});
+  });
+  window.addEventListener("mouseup", guard(async e => {
+    if (!ini) return;
+    const [x, y] = rel(e), box = [Math.min(x, ini[0]), Math.min(y, ini[1]), Math.max(x, ini[0]), Math.max(y, ini[1])];
+    ini = null; sel.style.display = "none";
+    if (box[2] - box[0] < 0.01 || box[3] - box[1] < 0.005) { toast("La zona es muy pequeña: arrastra sobre el texto"); return; }
+    const f = zonaActiva, fila = FILAS[f];
+    zonaActiva = null; stage.classList.remove("marcando"); document.querySelectorAll(".zonabtn").forEach(b => b.classList.remove("on"));
+    const r = (await api("zona", {sha: doc.sha, field: f, page, box})).zonas[f];
+    regions[f] = {p: page, box: box.map(v => +v.toFixed(4))};
+    touched = true; pintarZonas();
+    document.querySelector(`.zonabtn[data-field="${f}"]`).textContent = "▭ Zona ✓";
+    const texto = Object.values(r.motores)[0]?.texto;
+    if (r.valor == null && !texto) { toast(`No se leyó texto dentro de esa zona; la zona queda marcada para el aprendizaje. Escribe el valor en la casilla.`); return; }
+    const valor = r.valor ?? texto;
+    fila.input.value = valor; fila.input.dataset.engine = ""; fila.mark();
+    const lecturas = Object.entries(r.motores).map(([m, v]) => `${label(m)}: «${v.texto}»`).join(" · ");
+    fila.cands.querySelector(".cand.leido")?.remove();
+    fila.cands.append(el("button", {class: "cand leido", type: "button", "data-value": valor, title: lecturas, onclick: () => { touched = true; fila.input.value = valor; fila.mark(); }},
+      el("span", {text: valor}), el("small", {text: "▭ leído en la zona"})));
+    fila.mark();
+    toast(r.valor == null ? `Se tomó el texto de la zona, pero no se pudo interpretar como ${NAME[f]}: revísalo.` : `${NAME[f]} leído de la zona: ${valor}`);
+  }));
+}
+
 function renderFields() {
   const blind = $("blind").checked, v = doc.validation;
   $("issues").replaceChildren(...doc.issues.map(i => el("div", {text: i})),
@@ -412,8 +489,18 @@ function renderFields() {
     if (v?.chosen?.[f]) input.dataset.engine = v.chosen[f];
     input.addEventListener("focus", () => highlight(f, ens.support.length ? ens.support : engines));
     mark();
+    const cands = el("div", {class: "cands"}, ...buttons);
+    FILAS[f] = {input, cands, mark};
+    // zona aprendida de este emisor: dónde estaba este campo en sus facturas anteriores
+    const zl = doc.zonas?.[f];
+    if (zl && !blind) cands.append(el("button", {class: "cand zona", type: "button", "data-value": zl.valor, title: `Zona marcada en ${zl.veces} revisión(es) de facturas de este emisor`,
+      onclick: () => { touched = true; input.value = zl.valor; input.dataset.engine = ""; mark(); verZona(zl.p, zl.box, "aprendida"); }},
+      el("span", {text: zl.valor}), el("small", {text: "📍 zona aprendida"})));
+    const marcar = el("button", {class: "btn ghost zonabtn", type: "button", title: "Dibuja un rectángulo sobre la imagen donde está la respuesta: lee ese texto y le enseña al modelo dónde buscar",
+      text: regions[f] ? "▭ Zona ✓" : "▭ Marcar zona", onclick: () => activarZona(f, marcar)});
+    marcar.dataset.field = f;
     return el("tr", {}, el("td", {class: "name", text: NAME[f] + (state.critical.includes(f) ? " *" : "")},
-      blind ? null : conf(doc.confidence?.campos?.[f]), blind ? null : el("div", {}, tag(ens.level, LEVEL[ens.level]))), el("td", {}, input, el("div", {class: "cands"}, ...buttons)));
+      blind ? null : conf(doc.confidence?.campos?.[f]), blind ? null : el("div", {}, tag(ens.level, LEVEL[ens.level])), marcar), el("td", {}, input, cands));
   });
   const g = doc.confidence?.global;
   $("docconf").replaceChildren(...(blind || !g ? [] : [el("b", {text: "Confianza de la factura: "}), conf(g),
@@ -440,12 +527,13 @@ async function save() {
   if (empty.length && !confirm(`Campos críticos vacíos: ${empty.map(f => NAME[f]).join(", ")}.\n¿Confirmas que no existen en el documento?`)) return;
   syncItems();
   // una línea sin descripción ni montos no es una transacción: no se guarda como caja vacía
-  const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario);
+  const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo);
   if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
-  await api("validate", {sha: doc.sha, truth, chosen, items, reviewer: $("reviewer").value.trim(), note: $("note").value});
+  const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => truth[f]));  // una zona sin valor no enseña nada
+  await api("validate", {sha: doc.sha, truth, chosen, items, regions: zonas, reviewer: $("reviewer").value.trim(), note: $("note").value});
   touched = false;
   await refresh();
-  const next = state.docs.find(d => d.status === "pendiente");
+  const next = colaRevision().find(d => d.status === "pendiente" && d.sha !== doc.sha);  // la más desconfiable que quede
   toast("Validación guardada" + (next ? "" : ". No quedan pendientes."));
   await load(next ? next.sha : doc.sha);
 }
@@ -471,13 +559,22 @@ $("run").onclick = guard(async () => {
   toast(r.queued ? `${r.queued} tareas en cola` : "No hay nada pendiente"); await refresh();
 });
 $("cancel").onclick = guard(async () => { await api("cancel", {}); toast("Cancelando: termina la tarea en curso"); });
-$("rerun").onclick = guard(async () => { await api("process", {shas: [doc.sha], force: true}); touched = false; await refresh(); });
+$("rerun").onclick = guard(async () => { await api("process", {shas: [doc.sha], force: true, incluir_revisadas: true}); touched = false; await refresh(); });
 $("remove").onclick = guard(async () => {
   if (!confirm(`¿Quitar «${doc.name}» de la lista? Su validación y lo aprendido se conservan.`)) return;
   await api("delete", {sha: doc.sha}); doc = null; await refresh(); tab("ingesta");
 });
+iniciarZonas();
+$("reproc").onclick = guard(async () => {
+  const marcadas = state.docs.filter(x => seleccion.has(x.sha) && x.status !== "validado" && !x.error).map(x => x.sha);
+  const salto = seleccion.size - marcadas.length;
+  if (!marcadas.length) { toast("Las seleccionadas ya están revisadas: no se reprocesan (usa «Reprocesar este» dentro de Validar si de verdad quieres)"); return; }
+  const r = await api("process", {shas: marcadas, force: true});
+  toast(`${r.queued} tareas en cola para ${marcadas.length} factura(s)` + (salto ? `; ${salto} no se tocaron (revisadas o con error)` : ""));
+  seleccion.clear(); await refresh();
+});
 $("cmpclose").onclick = () => $("cmp").close();
-$("additem").onclick = () => { if (!doc) return; syncItems(); work.push({cantidad: null, unidad: null, descripcion: "", valor_unitario: null, importe: null}); touched = true; renderItems(); };
+$("additem").onclick = () => { if (!doc) return; syncItems(); work.push({cantidad: null, unidad: null, codigo: null, descripcion: "", valor_unitario: null, importe: null}); touched = true; renderItems(); };
 $("purge").onclick = guard(async () => {
   const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};
   if (!confirm("Se vaciará la lista de facturas, sus archivos y sus resultados.\n\nSe CONSERVA lo aprendido: " +
@@ -501,6 +598,7 @@ $("learn").onclick = guard(async () => {
   await renderDiagnostics();
 });
 $("pick").onchange = guard(e => load(e.target.value));
+// «‹ ›» recorren la cola de revisión (la más desconfiable primero)
 const step = d => { const o = $("pick").options, i = $("pick").selectedIndex + d; if (o[i]) return load(o[i].value); };
 $("prev").onclick = guard(() => step(-1));
 $("next").onclick = guard(() => step(1));

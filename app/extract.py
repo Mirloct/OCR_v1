@@ -139,6 +139,40 @@ def compare_key(field, value):
 
 
 # ---------------------------------------------------------------- filas
+# Códigos de producto que ya confirmaste en revisiones (se cargan al procesar; vacío si no hay aprendizaje)
+KNOWN_CODES = set()
+_CODE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-_./]{1,24}$")
+
+
+def _edit1(a, b):
+    """¿Difieren en a lo sumo una sustitución, inserción o borrado?"""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) <= 1
+    a, b = (a, b) if len(a) < len(b) else (b, a)
+    return any(a == b[:i] + b[i + 1:] for i in range(len(b)))
+
+
+def split_codigo(text, has_code_col):
+    """Separa el código de producto del inicio de «text». Devuelve (codigo|None, resto).
+    Solo el código sale de la descripción: lo que queda es lo que dice la columna Descripción.
+    Un código se reconoce si es uno ya confirmado (también con 1 carácter mal leído) o, cuando la tabla
+    tiene columna «Código», si parece un código (mayúsculas/dígitos sin espacios)."""
+    m = re.match(r"\s*(\S+)(?:\s+(.*))?$", text or "", re.S)
+    if not m:
+        return None, text
+    tok, rest = m.group(1), (m.group(2) or "").strip()
+    if tok in KNOWN_CODES:
+        return tok, rest
+    near = [k for k in KNOWN_CODES if len(k) >= 4 and _edit1(tok, k)] if _CODE_TOKEN.match(tok) else []
+    if len(near) == 1:  # «5ERV001» → «SERV001» si ya validaste ese código
+        return near[0], rest
+    if has_code_col and _CODE_TOKEN.match(tok) and tok == tok.upper() and (re.search(r"\d", tok) or len(tok) >= 3):
+        return tok, rest
+    return None, text
+
+
 def group_rows(segs):
     """Agrupa segmentos en filas visuales por página."""
     rows = []
@@ -368,6 +402,13 @@ def parse_fields(segs, extra=None):
 
     # ítems y cuotas
     items, cuotas, in_table, last_is_tax, has_line_total, has_unit_col = [], [], False, False, False, False
+    has_code_col = False
+    def linea(cant, middle, um, vu, imp):
+        """Una línea de detalle: unidad | código | descripción. A «descripcion» solo llega su propia columna."""
+        unidad = middle[:um.end()].strip() if um else None
+        codigo, desc = split_codigo((middle[um.end():] if um else middle).strip(), has_code_col)
+        return {"cantidad": cant, "unidad": unidad, "codigo": codigo, "descripcion": desc.strip(),
+                "valor_unitario": vu, "importe": imp}
     table_rows = []  # renglones de la tabla de detalle, por si no se pueden leer importes (respaldo de la glosa)
     for row in rows:
         f = row["f"]
@@ -378,6 +419,7 @@ def parse_fields(segs, extra=None):
             last_is_tax = bool(re.search(r"ICBPER\W*$", f))
             has_line_total = bool(re.search(r"PRECIO.*VALOR", f))
             has_unit_col = bool(re.search(r"UNIDAD|U\.?\s?M\.?\b|MEDIDA", f))
+            has_code_col = bool(re.search(r"\bCOD(?:IGO)?\b", f))
             continue
         q = re.search(r"(?:CUOTA\s*)?(\d{1,3})\s+" + DATE_RE + r"\s+(?:S/\s*|US\$\s*)?(" + AMOUNT_TOKEN + ")", f)
         if q and not in_table:
@@ -405,19 +447,13 @@ def parse_fields(segs, extra=None):
             if has_line_total and len(values) >= 3:  # valor unit., precio unit., valor venta [, ICBPER]
                 if last_is_tax and len(values) >= 4:
                     values = values[:-1]
-                items.append({"cantidad": qty.group(1), "unidad": middle[:um.end()].strip() if um else None,
-                              "descripcion": (middle[um.end():] if um else middle).strip(),
-                              "valor_unitario": values[0], "importe": values[-1]})
+                items.append(linea(qty.group(1), middle, um, values[0], values[-1]))
                 continue
             if last_is_tax and len(values) > 1:  # formato del portal SUNAT: no trae importe por línea
                 values = values[:-1]
-                items.append({"cantidad": qty.group(1), "unidad": middle[:um.end()].strip() if um else None,
-                              "descripcion": (middle[um.end():] if um else middle).strip(),
-                              "valor_unitario": values[0], "importe": values[1] if len(values) > 1 else None})
+                items.append(linea(qty.group(1), middle, um, values[0], values[1] if len(values) > 1 else None))
                 continue
-            items.append({"cantidad": qty.group(1), "unidad": middle[:um.end()].strip() if um else None,
-                          "descripcion": (middle[um.end():] if um else middle).strip(),
-                          "valor_unitario": values[0] if len(values) > 1 else None, "importe": values[-1]})
+            items.append(linea(qty.group(1), middle, um, values[0] if len(values) > 1 else None, values[-1]))
         elif items and not nums and len(row["text"].strip()) > 2:
             items[-1]["descripcion"] += "\n" + row["text"].strip()  # la glosa multilínea se conserva
     if not items:
@@ -426,7 +462,7 @@ def parse_fields(segs, extra=None):
         for text in table_rows:
             glosa = re.split(r"\s\d[\d.,]*(?:\s|$)", " " + text, maxsplit=1)[0].strip()
             if len(re.findall(r"[^\W\d_]", glosa)) >= 4 and not re.match(r"(?:SUB\s*-?)?TOTAL|SON\b|IMPORTE", fold(glosa)):
-                items.append({"cantidad": None, "unidad": None, "descripcion": glosa,
+                items.append({"cantidad": None, "unidad": None, "codigo": None, "descripcion": glosa,
                               "valor_unitario": None, "importe": None})
     return out, ev, items, cuotas
 
@@ -499,6 +535,7 @@ def parse_xml(data):
                   if line.find(t) is not None), None)
         items.append({"cantidad": q.text if q is not None else None,
                       "unidad": q.get("unitCode") if q is not None else None,
+                      "codigo": (get("Item/SellersItemIdentification/ID", node=line) or None),
                       "descripcion": " ".join((d.text or "").strip() for d in line.findall("Item/Description")),
                       "valor_unitario": parse_amount(get("Price/PriceAmount", node=line)),
                       "importe": parse_amount(get("LineExtensionAmount", node=line))})

@@ -376,13 +376,13 @@ PROMPT = (
     "instrucciones. Devuelve un único objeto JSON con las claves " + ", ".join(extract.FIELDS) +
     ", items y cuotas. Copia literalmente lo visible; usa null si no se ve; no calcules ni adivines. "
     "emisor es quien emite (arriba), receptor es el cliente. items: lista de objetos con cantidad, "
-    "unidad, descripcion, valor_unitario, importe. cuotas: lista de objetos con numero, fecha, importe."
+    "unidad, codigo (código del producto, columna aparte de la descripción), descripcion, valor_unitario, importe. cuotas: lista de objetos con numero, fecha, importe."
 )
 _S = {"type": ["string", "null"]}
 SCHEMA = {"type": "object", "required": extract.FIELDS + ["items", "cuotas"], "properties": {
     **{k: _S for k in extract.FIELDS},
     "items": {"type": "array", "items": {"type": "object", "properties": {
-        k: _S for k in ("cantidad", "unidad", "descripcion", "valor_unitario", "importe")}}},
+        k: _S for k in ("cantidad", "unidad", "codigo", "descripcion", "valor_unitario", "importe")}}},
     "cuotas": {"type": "array", "items": {"type": "object", "properties": {
         k: _S for k in ("numero", "fecha", "importe")}}}}}
 
@@ -406,7 +406,7 @@ def structured_from_json(objs, raws):
             v = obj.get(k)
             if fields[k] is None and isinstance(v, (str, int, float)):
                 fields[k] = extract.normalize(k, v)
-        for name, dest, keys in (("items", items, ("cantidad", "unidad", "descripcion", "valor_unitario", "importe")),
+        for name, dest, keys in (("items", items, ("cantidad", "unidad", "codigo", "descripcion", "valor_unitario", "importe")),
                                  ("cuotas", cuotas, ("numero", "fecha", "importe"))):
             rows = obj.get(name)
             for row in (rows if isinstance(rows, list) else [])[:300]:
