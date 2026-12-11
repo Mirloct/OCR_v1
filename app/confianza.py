@@ -311,9 +311,6 @@ def _global(campos, issues, verificada):
         motivo = "; ".join(c["motivos"]) or c.get("razon") or "pocos motores independientes lo respaldan"
         txt.append(f"• {NOMBRES[f]} {_pct(c['p'] or 0)}: {motivo}.")
     txt += [f"• {i}" for i in cuadre]
-    ok = [NOMBRES[f] for f in CLAVE_CRITICA + CLAVE_BLANDA if f not in debiles]
-    if ok:
-        txt.append("Campos clave sólidos: " + ", ".join(ok) + ".")
     return {"p": p, "nivel": lvl, "motivos": motivos, "campo_mas_debil": weakest, "campos_a_revisar": debiles,
             "explicacion": "\n".join(txt)}
 
