@@ -119,3 +119,6 @@ Para una revisión externa usa el **paquete anónimo** (estructura enmascarada, 
     .venv\Scripts\python.exe -m unittest discover -s tests -v
     .venv\Scripts\python.exe tests\make_samples.py samples     (facturas sintéticas para practicar)
 (`reportlab` es opcional y agrega una muestra de PDF digital.)
+
+## Actividad (menú izquierdo)
+Un panel a la izquierda registra lo que haces: «Carpeta X cargada», «Archivo X cargado», «N archivos cargados», procesos, revisiones, reglas, exportaciones y limpiezas. Se guarda en `data/actividad.jsonl` (solo se agrega; no se borra con *Limpiar facturas* ni *Reiniciar aprendizaje*). Arrastrar una carpeta ahora recorre sus subcarpetas y el nombre muestra la subcarpeta (`enero/factura.pdf`).

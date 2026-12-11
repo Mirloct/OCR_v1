@@ -702,6 +702,43 @@ class EndToEnd(unittest.TestCase):
             self.assertNotIn("'", [c for c in rows[1] if c == "'"])              # vacíos no se convierten en «'»
             core.diag.close(); core.db.close()
 
+    def test_activity_log_and_folder_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            name, data, truth = make_samples.build()[0]
+            core.actividad("carga", "Carpeta «enero» cargada: 3 archivos\n\x00falso\u2028 salto")
+            core.actividad("tipo inventado", "x" * 1000)
+            core.actividad("carga", "   ")
+            items = core.actividad_lista()
+            self.assertEqual(len(items), 2)                                  # la vacía no se registra
+            self.assertEqual(items[1]["texto"], "Carpeta «enero» cargada: 3 archivos falso salto")
+            self.assertEqual((items[0]["tipo"], len(items[0]["texto"])), ("aviso", 300))
+            added = core.add("enero/semana1/" + name, data)[0]              # archivos de subcarpetas se distinguen
+            self.assertEqual(added["name"], "enero/semana1/" + name)
+            self.assertEqual(core.q("SELECT name FROM docs")[0][0], "enero/semana1/" + name)
+            core.delete()
+            core.delete(learning=True)                                       # el registro de actividad nunca se borra
+            self.assertTrue(any("enero" in i["texto"] for i in core.actividad_lista()))
+            self.assertTrue(any(i["tipo"] == "limpieza" for i in core.actividad_lista()))
+            srv = server.serve(core, 0)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                token = op.open(base + "/").read().decode().split('name="token" content="')[1].split('"')[0]
+                with self.assertRaises(urllib.error.HTTPError) as ctx:       # sin token no se lee ni se escribe
+                    op.open(base + "/api/actividad")
+                self.assertEqual(ctx.exception.code, 403)
+                ctx.exception.close()
+                req = urllib.request.Request(base + "/api/actividad", data=json.dumps({"texto": "Archivo «a.pdf» cargado"}).encode(),
+                                             headers={"X-Token": token})
+                op.open(req).read()
+                got = json.loads(op.open(urllib.request.Request(base + "/api/actividad", headers={"X-Token": token})).read())
+                self.assertEqual(got["items"][0]["texto"], "Archivo «a.pdf» cargado")
+            finally:
+                srv.shutdown(); srv.server_close()
+            core.diag.close(); core.db.close()
+
     def test_empty_item_lines_are_dropped(self):
         out = Core._clean_items([{"descripcion": "SERVICIO", "importe": "10.00"}, {"descripcion": "  "}, {}])
         self.assertEqual(len(out), 1)

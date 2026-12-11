@@ -110,3 +110,6 @@ Cada campo y cada factura muestran un nivel de confianza (**Alta ≥ 85 %**, **M
 - En «2 · Validar», cada línea de detalle tiene **Quitar línea** (si el OCR inventó una descripción que no existe) y **＋ Agregar línea**. Las líneas vacías no se guardan.
 - En «5 · Diagnóstico», cada regla aprendida se puede **Desactivar** (se conserva y se puede reactivar) o **Eliminar** (no se vuelve a aprender sola). Después reprocesa para que surta efecto.
 - El **historial de reglas** (aprendidas, desactivadas, activadas, eliminadas) queda en `data/reglas_historial.jsonl` y no se borra nunca, ni con «Limpiar facturas» ni con «Reiniciar aprendizaje».
+
+## Actividad (menú izquierdo)
+Un panel a la izquierda registra lo que haces: «Carpeta X cargada», «Archivo X cargado», «N archivos cargados», procesos, revisiones, reglas, exportaciones y limpiezas. Se guarda en `data/actividad.jsonl` (solo se agrega; no se borra con *Limpiar facturas* ni *Reiniciar aprendizaje*). Arrastrar una carpeta ahora recorre sus subcarpetas y el nombre muestra la subcarpeta (`enero/factura.pdf`).

@@ -70,3 +70,14 @@ td .rep{display:block;font-size:11px;color:var(--warn);margin-top:2px}
 .conf.baja i{background:var(--bad)}.conf.baja{color:var(--bad)}
 .conf.sin_dato{color:var(--muted)}
 tr.off td{opacity:.55}
+
+.shell{display:grid;grid-template-columns:270px minmax(0,1fr);align-items:start}
+#actividad{position:sticky;top:0;height:100vh;overflow:auto;background:#fff;border-right:1px solid var(--line);padding:14px 12px}
+#actividad ul{list-style:none;margin:0;padding:0}
+#actividad li{border-left:3px solid var(--line);padding:3px 0 3px 8px;margin:0 0 7px;font-size:12.5px;word-break:break-word}
+#actividad li small{display:block;color:var(--muted);font-size:11px}
+#actividad li.carga{border-color:var(--accent)}#actividad li.revision{border-color:var(--ok)}
+#actividad li.proceso{border-color:#6a8caf}#actividad li.exportar{border-color:#8a6fb0}
+#actividad li.limpieza,#actividad li.aviso{border-color:var(--bad)}#actividad li.reglas{border-color:var(--warn)}
+#actividad li.curso{border-color:var(--warn);background:#fff8ec}
+@media (max-width:1000px){.shell{display:block}#actividad{position:static;height:auto;max-height:180px}}

@@ -18,6 +18,13 @@
     <button data-tab="diagnostico">5 · Diagnóstico</button>
   </nav>
 </header>
+<div class="shell">
+<aside id="actividad" aria-label="Actividad">
+  <h2>Actividad</h2>
+  <p class="muted">Lo que cargas, procesas, revisas y exportas. Se conserva aunque cierres la app.</p>
+  <ul id="actlist"></ul>
+</aside>
+<div class="content">
 <div id="progress" hidden><div class="bar"><i id="bar"></i></div><span id="ptext"></span><button id="cancel" class="ghost">Cancelar</button></div>
 <main>
   <section id="tab-ingesta">
@@ -129,6 +136,8 @@
     <div class="card"><h2>Historial de reglas</h2><p class="muted">Cada regla aprendida, desactivada, activada o eliminada queda registrada aquí y en <code>data/reglas_historial.jsonl</code>. Este historial no se borra ni con «Limpiar facturas» ni con «Reiniciar aprendizaje».</p><div class="scroll"><table id="rulelog"></table></div></div>
   </section>
 </main>
+</div>
+</div>
 <div id="toast" hidden></div>
 <script src="/app.js"></script>
 </body>

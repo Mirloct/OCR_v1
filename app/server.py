@@ -33,8 +33,11 @@ def save_output(blob, ext, tag=""):
     return path
 
 
-def attachment(blob, ext, tag=""):
-    return [("Content-Disposition", f"attachment; filename={save_output(blob, ext, tag).name}")]
+def attachment(blob, ext, tag="", core=None):
+    path = save_output(blob, ext, tag)
+    if core:
+        core.actividad("exportar", f"Exportado «{path.name}» (también guardado en la carpeta outputs)")
+    return [("Content-Disposition", f"attachment; filename={path.name}")]
 STATIC = {"/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -125,17 +128,19 @@ def make_handler(core, token):
                 full = path.endswith("completo.zip")
                 blob = core.diag.bundle(core.analysis(), full)
                 return self.send(200, blob, "application/zip",
-                                 attachment(blob, "zip", "diagnostico_completo" if full else "diagnostico_anonimo"))
+                                 attachment(blob, "zip", "diagnostico_completo" if full else "diagnostico_anonimo", core))
+            if path == "/api/actividad":
+                return self.send(200, {"items": core.actividad_lista()})
             if path == "/api/export.xlsx":
                 blob = export.xlsx(core)
                 return self.send(200, blob, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                 attachment(blob, "xlsx"))
+                                 attachment(blob, "xlsx", core=core))
             if path == "/api/export.csv":
                 blob = export.csv_bytes(core)
-                return self.send(200, blob, "text/csv", attachment(blob, "csv"))
+                return self.send(200, blob, "text/csv", attachment(blob, "csv", core=core))
             if path == "/api/export.json":
                 blob = export.feedback_json(core)
-                return self.send(200, blob, "application/json", attachment(blob, "json", "feedback_modelos"))
+                return self.send(200, blob, "application/json", attachment(blob, "json", "feedback_modelos", core))
             self.send(404, {"error": "No existe"})
 
         def do_POST(self):
@@ -152,26 +157,35 @@ def make_handler(core, token):
                     name = parse_qs(url.query).get("name", ["archivo"])[0]
                     return self.send(200, {"added": core.add(name, body)})
                 data = json.loads(body or b"{}")
+                if url.path == "/api/actividad":  # resumen de una carga que arma la página; solo tipos de carga
+                    core.actividad("carga", data.get("texto", ""))
+                    return self.send(200, {"ok": True})
                 if url.path == "/api/process":
                     # siempre todos los motores disponibles: la web no puede elegir un subconjunto
                     n = core.enqueue(data.get("shas"), None, bool(data.get("force")))
+                    core.actividad("proceso", f"Procesamiento iniciado: {n} tareas en cola" if n else "Procesar: no había nada pendiente")
                     return self.send(200, {"queued": n})
                 if url.path == "/api/cancel":
                     core.cancel.set()
+                    core.actividad("proceso", "Procesamiento cancelado por el usuario")
                     return self.send(200, {"ok": True})
                 if url.path == "/api/validate":
                     core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
                                   data.get("note", ""), background=True, items=data.get("items"))
                     return self.send(200, {"ok": True})
                 if url.path == "/api/learn":
-                    return self.send(200, {"reglas_nuevas": len(core.learn())})
+                    n = len(core.learn())
+                    core.actividad("reglas", f"Búsqueda de mejoras: {n} regla(s) nueva(s)")
+                    return self.send(200, {"reglas_nuevas": n})
                 if url.path == "/api/rule_active":
                     core.diag.set_rule_active(data["patron"], data["campo"], data.get("activa") is True,
                                               str(data.get("motivo") or ""))
+                    core.actividad("reglas", f"Regla de {data['campo']} {'activada' if data.get('activa') is True else 'desactivada'}")
                     core.refresh_report()
                     return self.send(200, {"ok": True})
                 if url.path == "/api/forget_rule":
                     core.diag.forget_rule(data["patron"], data["campo"], str(data.get("motivo") or ""))
+                    core.actividad("reglas", f"Regla de {data['campo']} eliminada")
                     core.refresh_report()
                     return self.send(200, {"ok": True})
                 if url.path == "/api/delete":

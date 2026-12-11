@@ -82,3 +82,6 @@ Riesgos abiertos:
 | Pantalla: descripciones multilínea en el listado | Los saltos se colapsaban | Se muestran como líneas |
 
 Cómo se guarda: hoja «Facturas» → una celda `descripcion` por factura (una sola descripción tal cual, o varias numeradas `1) …`, `2) …` una por línea de detalle); hoja «Detalle» → una fila por línea con su descripción completa; CSV → la misma celda `descripcion` entre comillas.
+
+## Registro de actividad
+- Texto saneado (sin saltos ni caracteres de control, máx. 300), tipos en lista blanca, endpoint exige token, el registro sobrevive a limpiezas y reinicios; fallos del registro nunca frenan una carga.

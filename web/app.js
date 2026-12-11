@@ -115,7 +115,7 @@ function renderModels() {
 
 async function refresh() {
   state = await api("state");
-  renderEngines(); renderDocs(); renderModels();
+  renderEngines(); renderDocs(); renderModels(); renderActivity().catch(() => {});
   const p = state.progress, running = p.done < p.total;
   $("progress").hidden = !running;
   $("bar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
@@ -128,20 +128,61 @@ async function refresh() {
   }
 }
 
-async function upload(list) {
-  const files = [...list].filter(f => !f.name.startsWith("."));
+// ---- actividad visible (menú izquierdo)
+let enCurso = null;
+async function renderActivity() {
+  const items = (await api("actividad")).items;
+  const fecha = t => { const [d, h] = t.split(" "); return (d === new Date().toLocaleDateString("sv") ? "" : d.split("-").reverse().join("/") + " ") + h.slice(0, 5); };
+  $("actlist").replaceChildren(...(enCurso ? [el("li", {class: "curso"}, enCurso, el("small", {text: "en curso…"}))] : []),
+    ...items.map(i => el("li", {class: i.tipo, title: i.t}, i.texto, el("small", {text: fecha(i.t)}))));
+}
+setInterval(() => renderActivity().catch(() => {}), 8000);  // exportaciones y otros eventos que no recargan la página
+const registrar = async texto => { try { await api("actividad", {texto}); } catch (e) { /* el registro nunca frena la carga */ } };
+const ruta = f => f.webkitRelativePath || f._path || f.name;
+const IGNORAR = /^(\.|thumbs\.db$|desktop\.ini$)/i;
+
+async function upload(list, origen = "archivos") {
+  const files = [...list].filter(f => !IGNORAR.test(f.name));
+  if (!files.length) { toast("No hay archivos para cargar"); return; }
+  const carpetas = [...new Set(files.map(ruta).filter(r => r.includes("/")).map(r => r.split("/")[0]))];
+  const esCarpeta = origen === "carpeta" || carpetas.length > 0;
+  const quien = esCarpeta ? (carpetas.length === 1 ? `Carpeta «${carpetas[0]}»` : `Carpetas ${carpetas.slice(0, 3).map(c => "«" + c + "»").join(", ")}${carpetas.length > 3 ? "…" : ""}`)
+    : files.length === 1 ? `Archivo «${files[0].name}»` : `${files.length} archivos`;
   const shas = [];
   let bad = 0, known = 0;
   for (const [i, f] of files.entries()) {
+    enCurso = `Cargando ${quien}: ${i + 1}/${files.length}`; renderActivity().catch(() => {});
     toast(`Cargando ${i + 1}/${files.length}: ${f.name}`);
     try {
-      const r = await api("upload?name=" + encodeURIComponent(f.name), f, true);
+      const r = await api("upload?name=" + encodeURIComponent(ruta(f)), f, true);
       for (const a of r.added) { if (a.error) bad++; else { shas.push(a.sha); if (a.duplicate) known++; } }
     } catch (e) { bad++; toast(`${f.name}: ${e.message}`); }
   }
+  const nuevos = shas.length - known;
+  const detalle = `${nuevos} nuevo(s)${known ? `, ${known} ya cargado(s) antes` : ""}${bad ? `, ${bad} con error` : ""}`;
+  const resumen = esCarpeta ? `${quien} cargada${carpetas.length > 1 ? "s" : ""}: ${files.length} archivos (${detalle})`
+    : files.length === 1 ? `${quien} cargado${known ? " (ya estaba cargado)" : ""}${bad ? " con error" : ""}`
+    : `${quien} cargados: ${files.slice(0, 4).map(f => f.name).join(", ")}${files.length > 4 ? "…" : ""} (${detalle})`;
+  enCurso = null;
+  await registrar(resumen);
   if ($("auto").checked && shas.length) await api("process", {shas});
-  toast(`${shas.length - known} nuevos${known ? `, ${known} ya cargados antes (no se repite lo que está al día)` : ""}${bad ? `, ${bad} con error` : ""}`);
+  toast(`${nuevos} nuevos${known ? `, ${known} ya cargados antes (no se repite lo que está al día)` : ""}${bad ? `, ${bad} con error` : ""}`);
   await refresh();
+}
+
+// Arrastrar una carpeta: el navegador solo entrega la carpeta; se recorre su contenido
+async function recorrer(entry, out) {
+  if (entry.isFile) {
+    const f = await new Promise((ok, no) => entry.file(ok, no));
+    f._path = entry.fullPath.replace(/^\//, ""); out.push(f);
+  } else if (entry.isDirectory) {
+    const rd = entry.createReader();
+    for (;;) {
+      const lote = await new Promise((ok, no) => rd.readEntries(ok, no));
+      if (!lote.length) break;
+      for (const e of lote) await recorrer(e, out);
+    }
+  }
 }
 
 function tab(name) {
@@ -350,11 +391,18 @@ async function save() {
 
 const guard = fn => (...a) => Promise.resolve(fn(...a)).catch(e => toast(e.message));
 for (const b of document.querySelectorAll("nav button")) b.onclick = () => tab(b.dataset.tab);
-for (const id of ["files", "folder"]) $(id).onchange = guard(async e => { await upload(e.target.files); e.target.value = ""; });
+$("files").onchange = guard(async e => { const l = [...e.target.files]; e.target.value = ""; await upload(l, "archivos"); });
+$("folder").onchange = guard(async e => { const l = [...e.target.files]; e.target.value = ""; await upload(l, "carpeta"); });
 const drop = $("drop");
 drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
 drop.ondragleave = () => drop.classList.remove("over");
-drop.ondrop = guard(async e => { e.preventDefault(); drop.classList.remove("over"); await upload(e.dataTransfer.files); });
+drop.ondrop = guard(async e => {
+  e.preventDefault(); drop.classList.remove("over");
+  const entradas = [...(e.dataTransfer.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);  // hay que leerlas ya, antes de cualquier await
+  const files = [];
+  if (entradas.length) for (const en of entradas) await recorrer(en, files); else files.push(...e.dataTransfer.files);
+  await upload(files, "arrastre");
+});
 window.addEventListener("dragover", e => e.preventDefault());
 window.addEventListener("drop", e => e.preventDefault());
 $("run").onclick = guard(async () => {

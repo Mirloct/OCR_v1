@@ -2,6 +2,7 @@
 import hashlib
 import json
 import queue
+import re
 import sqlite3
 import threading
 import time
@@ -79,9 +80,37 @@ class Core:
                 self.diag.event("copia_fallida", sha=sha, error=self.diag.error_info(e))
 
     # ---------- ingesta
+    # ---------- actividad visible (menú izquierdo): solo se agrega; ni «Limpiar» ni «Reiniciar» la borran
+    TIPOS_ACTIVIDAD = ("carga", "proceso", "revision", "exportar", "limpieza", "reglas", "aviso")
+
+    def actividad(self, tipo, texto):
+        tipo = tipo if tipo in self.TIPOS_ACTIVIDAD else "aviso"
+        texto = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", str(texto)).split())[:300]
+        if not texto:
+            return
+        line = json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "tipo": tipo, "texto": texto}, ensure_ascii=False)
+        with self.lock:
+            with open(self.dir / "actividad.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+
+    def actividad_lista(self, limit=150):
+        path = self.dir / "actividad.jsonl"
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines()[-limit:]:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out[::-1]
+
     def add(self, name, data):
         added = []
+        folder = "/".join(name.replace("\\", "/").split("/")[:-1])  # subcarpeta de origen, para distinguir archivos homónimos
         for fname, blob, kind, error in ingest.expand(name, data):
+            if folder:
+                fname = f"{folder}/{fname}"
             sha = hashlib.sha256(blob or fname.encode()).hexdigest()
             if self.q("SELECT 1 FROM docs WHERE sha=? AND error IS NULL", (sha,)):
                 added.append({"sha": sha, "name": fname, "duplicate": True})
@@ -104,7 +133,7 @@ class Core:
             self.diag.event("ingesta", sha=sha, tipo=kind, bytes=len(blob), paginas=npages,
                             error=info or ({"tipo": "IngestError", "mensaje": error, "donde": []} if error else None))
             self.q("INSERT OR REPLACE INTO docs VALUES(?,?,?,?,?,?,?)",
-                   (sha, fname[:200], kind or "?", len(blob), time.time(), npages, error))
+                   (sha, fname[-200:], kind or "?", len(blob), time.time(), npages, error))
             added.append({"sha": sha, "name": fname, "kind": kind, "error": error})
         return added
 
@@ -431,6 +460,7 @@ class Core:
                    "chosen": {k: v for k, v in (chosen or {}).items() if k in extract.FIELDS and v in d["results"]}}
         self.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
                (sha, time.time(), str(reviewer)[:100], json.dumps(payload, ensure_ascii=False)))
+        self.actividad("revision", f"Factura «{d['name']}» revisada por {str(reviewer)[:40] or 'sin nombre'}")
         self.diag.event("validacion", sha=sha, corregidos=[k for k, v in clean.items()
                         if extract.compare_key(k, v) != extract.compare_key(k, snapshot.get(k))])
         if background:  # la web no espera: aprender crece con el número de validaciones
@@ -460,6 +490,12 @@ class Core:
         """Quita facturas de la lista de trabajo. Lo aprendido se conserva: las facturas ya validadas dejan de
         verse y se borra su archivo original, pero se guardan su validación, las lecturas de cada motor y las
         reglas. Con learning=True se borra además todo el aprendizaje (reinicio completo)."""
+        if learning:
+            self.actividad("limpieza", "Aprendizaje reiniciado: se borró todo, incluidas validaciones y reglas (el historial de reglas se conserva)")
+        elif sha:
+            self.actividad("limpieza", "Una factura se quitó de la lista (su validación y lo aprendido se conservan)")
+        else:
+            self.actividad("limpieza", "Lista de facturas limpiada (lo aprendido se conserva)")
         kept = set() if learning else {r[0] for r in self.q("SELECT DISTINCT sha FROM validations")}
         if sha:
             shas = [sha]
