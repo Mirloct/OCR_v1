@@ -109,7 +109,25 @@ def _descripcion(results, items_ocr, meta, issues, avisos):
     return a * r * v, why
 
 
-def _campo(f, v, meta, stats, values, issues, avisos, cuadra):
+def _acuerdo_texto(f, v, results, meta, stats):
+    """Nombres y direcciones: dos lecturas casi iguales («SAC» / «S.A.C.») cuentan como acuerdo.
+    Devuelve (parte del peso que respalda el valor, familias que lo respaldan)."""
+    reps = {}  # una lectura por familia: la del motor con más peso
+    for eid, r in results.items():
+        t = _norm((r.get("fields") or {}).get(f))
+        if not t:
+            continue
+        fam = meta.get(eid, {}).get("family", eid)
+        w = engine_weight(eid, f, meta.get(eid, {}).get("prior", 0.5), stats)
+        if fam not in reps or w > reps[fam][1]:
+            reps[fam] = (t, w)
+    win = _norm(v["value"])
+    same = {fam for fam, (t, _) in reps.items() if difflib.SequenceMatcher(None, t, win).ratio() >= 0.90}
+    total = sum(w for _, w in reps.values())
+    return (sum(reps[x][1] for x in same) / total if total else 0.0), same
+
+
+def _campo(f, v, meta, stats, values, issues, avisos, cuadra, results=None):
     """Devuelve (p, motivos). v es el resultado de la votación para el campo."""
     if v is None or v.get("value") in (None, ""):
         return None, ["sin dato"]
@@ -118,7 +136,12 @@ def _campo(f, v, meta, stats, values, issues, avisos, cuadra):
         a = 1.0
     else:
         fams = _fam(v.get("support") or [], meta)
-        a = _acuerdo(v.get("score") or 0, fams)
+        share = v.get("score") or 0
+        if results and f in ("emisor", "receptor", "direccion_emisor"):
+            share2, fams2 = _acuerdo_texto(f, v, results, meta, stats)
+            if share2 > share or len(fams2) > len(fams):
+                share, fams = max(share, share2), fams2 if len(fams2) >= len(fams) else fams
+        a = _acuerdo(share, fams)
         if len(fams) <= 1 and v["level"] != "memoria":
             why.append("lo leyó una sola familia de motores")
         if v["level"] in ("conflicto", "no_cuadra"):
@@ -181,7 +204,7 @@ def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats):
         if f == "descripcion":
             p, why = _descripcion(results, items_ocr, meta, issues, avisos.get("descripcion"))
         else:
-            p, why = _campo(f, voted.get(f), meta, stats, values, issues, avisos, cuadra)
+            p, why = _campo(f, voted.get(f), meta, stats, values, issues, avisos, cuadra, results)
         if p is None and (f in CLAVE_CRITICA or f in CLAVE_BLANDA):
             p = 0.0  # un campo clave que falta es el peor caso, no un dato omitido
             why = why or ["falta"]
