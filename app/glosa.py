@@ -144,7 +144,30 @@ def _caracteres(text, extra, nombre):
     return out, hechos
 
 
-def suggest(text, extra=(), nombre=False):
+def aprendidas(text, extra, pares, confusiones, ya=()):
+    """Sugerencias que salen de TUS correcciones anteriores: la misma palabra mal leída que ya corregiste, o una
+    confusión de un carácter que corregiste al menos 2 veces y que da una palabra conocida."""
+    out, vistos = [], set(ya)
+    for m in TOKEN.finditer(text or ""):
+        w = m.group(0).strip(BORDE)
+        if not w or w in vistos:
+            continue
+        hit = (pares or {}).get(w)
+        if hit and hit[0] != w:
+            out.append({"texto": w, "sugerencia": hit[0], "motivo": f"ya la corregiste antes ({hit[1]} {'vez' if hit[1] == 1 else 'veces'})"})
+            vistos.add(w)
+            continue
+        if confusiones and len(w) >= 4 and not _known(w, extra):
+            cand = {w[:i] + b + w[i + 1:] for i, c in enumerate(w) for k, n in confusiones.items()
+                    if n >= 2 and (a := k.split(">"))[0] == c and (b := a[1])}
+            buenas = [c for c in cand if _known(c, extra)]
+            if len(buenas) == 1:
+                out.append({"texto": w, "sugerencia": _fit(w, buenas[0]), "motivo": "confusión de carácter que ya corregiste antes"})
+                vistos.add(w)
+    return out
+
+
+def suggest(text, extra=(), nombre=False, pares=None, confusiones=None):
     """[{texto, sugerencia, motivo}] para un texto. `extra`: palabras que la persona ya confirmó.
     `nombre`: razón social o dirección; se exige una unión exacta porque abundan siglas y nombres propios
     («SELVA S.A.C.»)."""
@@ -152,6 +175,7 @@ def suggest(text, extra=(), nombre=False):
         return []
     extra = {_fold(w) for w in extra}
     out, tratados = _caracteres(text, extra, nombre)
+    out += aprendidas(text, extra, pares, confusiones, ya={x["texto"] for x in out})
     spans = [m for m in WORD.finditer(text) if not any(a <= m.start() < b for a, b in tratados)]
     i = 0
     while i < len(spans):

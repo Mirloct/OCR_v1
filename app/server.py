@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import export, stats
+from . import conocimiento, export, stats
 from .core import Core
 from .extract import CRITICAL, FIELDS
 from .ingest import MAX_FILE_BYTES
@@ -96,6 +96,7 @@ def make_handler(core, token):
                 return self.send(200, {
                     "docs": docs, "ranking": ranking, "progress": core.progress, "notes": core.notes,
                     "fields": FIELDS, "critical": CRITICAL, "aprendizaje": core.learning_summary(),
+                    "conocimiento": core.estado_conocimiento(),
                     "engines": [{"id": i, "label": e.label, "available": core.avail[i][0],
                                  "note": core.avail[i][1], "heavy": e.heavy, "kinds": sorted(e.kinds)}
                                 for i, e in core.registry.items()]})
@@ -131,6 +132,10 @@ def make_handler(core, token):
                                  attachment(blob, "zip", "diagnostico_completo" if full else "diagnostico_anonimo", core))
             if path == "/api/actividad":
                 return self.send(200, {"items": core.actividad_lista()})
+            if path == "/api/aprendizaje.zip":  # paquete portátil: ?datos=0 → solo reglas, plantillas y vocabulario
+                datos = parse_qs(url.query).get("datos", ["1"])[0] != "0"
+                blob = conocimiento.build(core, datos)
+                return self.send(200, blob, "application/zip", attachment(blob, "zip", "aprendizaje" if datos else "aprendizaje_solo_reglas", core))
             if path == "/api/export.xlsx":
                 blob = export.xlsx(core)
                 return self.send(200, blob, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -143,6 +148,12 @@ def make_handler(core, token):
                 return self.send(200, blob, "application/json", attachment(blob, "json", "feedback_modelos", core))
             self.send(404, {"error": "No existe"})
 
+        def importar(self, blob):
+            rep = conocimiento.importar(core, blob)
+            core.actividad("reglas", f"Aprendizaje importado: {rep['validaciones']} revisiones, {rep['reglas']} reglas "
+                           f"({rep['reglas_rechazadas']} rechazadas por empeorar lo validado), {rep['plantillas']} plantillas")
+            return rep
+
         def do_POST(self):
             url = urlparse(self.path)
             if not self.guard(url):
@@ -153,6 +164,8 @@ def make_handler(core, token):
                     self.close_connection = True
                     return self.send(413, {"error": "Archivo supera 60 MB"})
                 body = self.rfile.read(length)
+                if url.path == "/api/aprendizaje_importar":  # el cuerpo es el .zip tal cual
+                    return self.send(200, self.importar(body))
                 if url.path == "/api/upload":
                     name = parse_qs(url.query).get("name", ["archivo"])[0]
                     return self.send(200, {"added": core.add(name, body)})
@@ -175,10 +188,16 @@ def make_handler(core, token):
                     return self.send(200, {"ok": True})
                 if url.path == "/api/validate":
                     core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
-                                  data.get("note", ""), background=True, items=data.get("items"), regions=data.get("regions"))
+                                  data.get("note", ""), background=True, items=data.get("items"), regions=data.get("regions"),
+                                  segundos=data.get("segundos"))
                     return self.send(200, {"ok": True})
                 if url.path == "/api/zona":
                     return self.send(200, {"zonas": core.zona(data["sha"], {data["field"]: {"p": data["page"], "box": data["box"]}})})
+                if url.path == "/api/aprendizaje_respaldo":  # reincorporar el respaldo guardado fuera del proyecto
+                    f = core.respaldo_dir and core.respaldo_dir / "conocimiento_actual.zip"
+                    if not f or not f.exists():
+                        return self.send(404, {"error": "No hay respaldo guardado"})
+                    return self.send(200, self.importar(f.read_bytes()))
                 if url.path == "/api/learn":
                     n = len(core.learn())
                     core.actividad("reglas", f"Búsqueda de mejoras: {n} regla(s) nueva(s)")
@@ -197,6 +216,11 @@ def make_handler(core, token):
                 if url.path == "/api/delete":
                     if not data.get("sha") and data.get("all") is not True:
                         return self.send(400, {"error": "Indica qué borrar"})
+                    if data.get("learning") is True:  # antes de borrar todo lo aprendido se guarda una copia de seguridad
+                        blob = conocimiento.build(core, True)
+                        copia = save_output(blob, "zip", "respaldo_antes_de_reiniciar")
+                        core.respaldar("antes_de_reiniciar")
+                        core.actividad("limpieza", f"Copia de seguridad del aprendizaje guardada en «{copia.name}» antes de reiniciar")
                     core.delete(data.get("sha"), learning=data.get("learning") is True)
                     return self.send(200, {"ok": True})
                 self.send(404, {"error": "No existe"})
@@ -232,7 +256,10 @@ def main(argv=None):
     ap.add_argument("--carpeta", help="Procesa una carpeta en lote y escribe el Excel (sin web)")
     ap.add_argument("--salida", help="Archivo de salida (por defecto outputs/procesamiento_<fecha>.xlsx)")
     args = ap.parse_args(argv)
-    core = Core(args.data, load_config())
+    config = load_config()
+    core = Core(args.data, config)
+    # el aprendizaje se respalda FUERA de la carpeta del proyecto: se puede actualizar o borrar el proyecto sin perderlo
+    core.respaldo_dir = Path(config.get("carpeta_conocimiento") or Path.home() / "ocr_facturas_conocimiento")
     if args.carpeta:
         files = [p for p in sorted(Path(args.carpeta).rglob("*")) if p.is_file()]
         if not files:

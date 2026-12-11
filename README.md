@@ -127,3 +127,6 @@ Un panel a la izquierda registra lo que haces: «Carpeta X cargada», «Archivo 
 - **Cola por desconfianza:** en *Validar*, «‹ ›» y el paso automático tras guardar llevan siempre a la factura pendiente con menor confianza (la lista muestra el %). Las revisadas quedan al final.
 - **Marcar zona:** el botón «▭ Marcar zona» de cada campo permite dibujar un rectángulo sobre la imagen donde está la respuesta. Se lee el texto de esa zona con los motores y se rellena el campo. Al guardar, la zona se registra: (1) enseña la etiqueta que acompaña al valor (reglas aprendidas) y (2) crea una *plantilla del emisor*: en facturas nuevas del mismo RUC aparece la propuesta «📍 zona aprendida». *Reiniciar aprendizaje* borra las plantillas; *Limpiar facturas* no.
 - **Código:** las líneas de detalle tienen su columna *Código* (entre Unidad y Descripción). Solo lo que dice la columna Descripción llega a la descripción. Los códigos que ya confirmaste se reconocen aunque el OCR dañe un carácter (p. ej. `5ERV001` → `SERV001`).
+
+## Reentrenamiento y aprendizaje portátil
+Ver `APRENDIZAJE.md`: qué se registra de cada corrección, qué aprende la app y cómo exportar/importar el aprendizaje (y el respaldo automático fuera del proyecto).

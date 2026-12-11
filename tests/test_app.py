@@ -581,7 +581,8 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(core.summary()[0], [])
             self.assertFalse((Path(tmp) / "files" / sha).exists())
             self.assertEqual(core.ranking()[1]["validated_docs"], 1)
-            self.assertEqual(core.learning_summary(), {"facturas_validadas": 1, "reglas": 1})
+            ls = core.learning_summary()
+            self.assertEqual((ls["facturas_validadas"], ls["reglas"]), (1, 1))
             self.assertTrue(rules.exists())
             self.assertTrue(core.analysis()["documentos_validados"] == 1)
             core.add(name, data)  # misma factura de nuevo: ya aparece revisada
@@ -796,6 +797,90 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(diagnostics._label_near(fake, {"p": 1, "box": [.34, .19, .51, .23]}), "FECHA DE EMISION")
             core.delete(learning=True)
             self.assertEqual(core.diag.templates(), {})                                    # reiniciar aprendizaje borra las plantillas
+
+    def test_corrections_are_logged_and_learned_then_portable(self):
+        import zipfile
+        from app import conocimiento, glosa
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b, tempfile.TemporaryDirectory() as bk:
+            core = Core(a, OFFLINE)
+            core.respaldo_dir = Path(bk)
+            name, data, truth = make_samples.build()[0]
+            sha = core.add(name, data)[0]["sha"]
+            core.enqueue([sha]); core.wait()
+            d = core.document(sha)
+            items = [dict(i) for i in d["items_ocr"]]
+            self.assertTrue(items)
+            items[0]["descripcion"] = "MANTENIMIENTO PREVENTIVO ZZQXW"        # corrección de texto
+            items[0]["codigo"] = "COD-9"
+            items.append({"cantidad": "1", "unidad": "NIU", "codigo": None, "descripcion": "Línea agregada", "valor_unitario": "1.00", "importe": "1.00"})
+            fin = {k: v["value"] for k, v in d["ensemble"].items() if v["value"] is not None}
+            fin["emisor"] = "EMPRESA CORREGIDA SAC"
+            core.validate(sha, fin, {}, "Marc", items=items, segundos=42)
+            ev = core.validation(sha)["correcciones"]
+            tipos = {(e["tipo"], e.get("accion")) for e in ev}
+            self.assertIn(("linea", "agregada"), tipos)
+            self.assertIn(("linea", "editada"), tipos)
+            self.assertIn(("tiempo", None), tipos)
+            self.assertTrue(any(e["tipo"] == "campo" and e["campo"] == "emisor" and e["accion"] == "corregido" for e in ev))
+            log = (core.diag.dir / "correcciones.jsonl").read_text(encoding="utf-8")
+            self.assertIn("EMPRESA CORREGIDA SAC", log)
+            self.assertEqual(core.validation(sha)["name"], name)
+            # palabra mal leída → corregida: la próxima vez se sugiere
+            pares, conf = conocimiento.aprender_pares([{"correcciones": [{"tipo": "palabra", "antes": "SERV1CIO", "despues": "SERVICIO"}] * 2}])
+            self.assertEqual(pares["SERV1CIO"], ["SERVICIO", 2])
+            sug = glosa.aprendidas("Pago SERV1CIO mensual", set(), pares, conf)
+            self.assertEqual(sug[0]["sugerencia"], "SERVICIO")
+            # respaldo automático fuera del proyecto
+            core.respaldar()
+            self.assertTrue((Path(bk) / "conocimiento_actual.zip").exists())
+            self.assertEqual(core.estado_conocimiento()["respaldo"]["validaciones"], 1)
+            # paquete portátil → otra carpeta nueva
+            pack = conocimiento.build(core, True)
+            nuevo = Core(b, OFFLINE)
+            rep = conocimiento.importar(nuevo, pack)
+            self.assertEqual(rep["validaciones"], 1)
+            self.assertEqual(nuevo.validation(sha)["truth"]["emisor"], "EMPRESA CORREGIDA SAC")
+            self.assertIn("COD-9", nuevo.learned_codes())
+            self.assertEqual(nuevo.document(sha)["name"], name)                  # se ve con su nombre aunque no exista el archivo
+            self.assertTrue(nuevo.validated_docs())                              # alimenta pesos por motor
+            self.assertEqual(conocimiento.importar(nuevo, pack)["validaciones_existentes"], 1)   # repetir no duplica
+            self.assertEqual(len(nuevo.q("SELECT * FROM validations")), 1)
+            # solo reglas: sin valores de facturas
+            ligero = conocimiento.build(core, False)
+            self.assertNotIn("validaciones.jsonl", zipfile.ZipFile(io.BytesIO(ligero)).namelist())
+            # paquetes dañados o ajenos se rechazan completos, sin tocar nada
+            for malo in (b"no es un zip", ):
+                with self.assertRaises(ValueError):
+                    conocimiento.importar(nuevo, malo)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("../evil.txt", "x")
+                z.writestr("manifiesto.json", "{}")
+            with self.assertRaises(ValueError):
+                conocimiento.importar(nuevo, buf.getvalue())
+            src = zipfile.ZipFile(io.BytesIO(pack))
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                for n in src.namelist():
+                    z.writestr(n, src.read(n) + (b" " if n == "validaciones.jsonl" else b""))
+            with self.assertRaises(ValueError):                                  # contenido alterado: no coincide la huella
+                conocimiento.importar(Core(tempfile.mkdtemp(), OFFLINE), buf.getvalue())
+            # un reinicio total no pierde el respaldo: se reincorpora
+            core.delete(learning=True)
+            self.assertEqual(core.estado_conocimiento()["local"]["validaciones"], 0)
+            rep = conocimiento.importar(core, (Path(bk) / "conocimiento_actual.zip").read_bytes())
+            self.assertEqual(rep["validaciones"], 1)
+
+    def test_imported_rule_that_breaks_validated_invoices_is_rejected(self):
+        from app import conocimiento
+        with tempfile.TemporaryDirectory() as a:
+            core = Core(a, OFFLINE)
+            ok, malas, rep = core.diag.import_rules([{"campo": "total", "patron": "((", "etiqueta": "X"},
+                                                     {"campo": "campo_inventado", "patron": "TOTAL"},
+                                                     {"campo": "total", "patron": "MONTO\\s*FINAL", "etiqueta": "MONTO FINAL"}], [])
+            self.assertEqual(len(malas), 2)                                      # regex inválida y campo no aprendible
+            self.assertEqual(ok[0]["sin_probar"], True)                          # sin facturas aquí: entra, marcada
+            self.assertEqual(core.diag.import_rules([{"campo": "total", "patron": "MONTO\\s*FINAL"}], [])[2], 1)   # repetida
 
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:

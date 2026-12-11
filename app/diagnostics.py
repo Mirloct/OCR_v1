@@ -172,6 +172,7 @@ class Diagnostics:
                 pass
             if rules:
                 (self.dir / "plantillas.json").unlink(missing_ok=True)
+                (self.dir / "vocabulario_importado.json").unlink(missing_ok=True)
                 for r in self.rules()["reglas"]:
                     self.rule_log("eliminada", r, motivo="reinicio del aprendizaje")
             for name in ("reporte_rca.md",) + (("reglas_aprendidas.json",) if rules else ()):
@@ -196,6 +197,104 @@ class Diagnostics:
                 mine[field] = {"p": r["p"], "box": r["box"], "n": n, "fecha": time.strftime("%Y-%m-%d %H:%M")}
             _write_json(self.dir / "plantillas.json", tpl)
         self.event("plantilla_actualizada", ruc=ruc, campos=sorted(regions))
+
+    def merge_templates(self, otras):
+        """Suma plantillas de otro paquete: por emisor y campo gana la que se confirmó más veces."""
+        n = 0
+        with self.lock:
+            tpl = self.templates()
+            for ruc, campos in (otras or {}).items():
+                if not (isinstance(ruc, str) and re.fullmatch(r"\d{11}", ruc) and isinstance(campos, dict)):
+                    continue
+                for field, t in campos.items():
+                    try:
+                        new = {"p": int(t["p"]), "box": [round(min(1.0, max(0.0, float(v))), 4) for v in t["box"]],
+                               "n": max(1, int(t.get("n", 1))), "fecha": str(t.get("fecha", ""))[:20]}
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if field in extract.FIELDS and new["p"] >= 1 and len(new["box"]) == 4 and new["box"][0] < new["box"][2] and new["box"][1] < new["box"][3]:
+                        mine = tpl.setdefault(ruc, {})
+                        if field not in mine or new["n"] > mine[field]["n"]:
+                            mine[field] = new
+                            n += 1
+            _write_json(self.dir / "plantillas.json", tpl)
+        return n
+
+    # ---------- vocabulario que viene de un paquete (palabras, códigos y correcciones de texto sin las facturas)
+    def vocab_importado(self):
+        return _read_json(self.dir / "vocabulario_importado.json", {"palabras": [], "codigos": [], "pares": {}, "confusiones": {}})
+
+    def merge_vocab(self, v):
+        if not isinstance(v, dict):
+            return 0
+        with self.lock:
+            cur = self.vocab_importado()
+            pal = set(cur["palabras"]) | {str(w)[:60] for w in (v.get("palabras") or [])[:200000] if isinstance(w, str)}
+            cod = set(cur["codigos"]) | {str(c)[:40] for c in (v.get("codigos") or [])[:50000] if isinstance(c, str)}
+            pares = dict(cur["pares"])
+            for a, b in list((v.get("pares") or {}).items())[:100000]:
+                if isinstance(b, list) and len(b) == 2 and isinstance(b[0], str) and isinstance(b[1], int) and (a not in pares or b[1] > pares[a][1]):
+                    pares[str(a)[:60]] = [b[0][:60], b[1]]
+            conf = dict(cur["confusiones"])
+            for k, n in (v.get("confusiones") or {}).items():
+                if isinstance(n, int) and re.fullmatch(r".>.", str(k)):
+                    conf[k] = max(conf.get(k, 0), n)
+            _write_json(self.dir / "vocabulario_importado.json", {"palabras": sorted(pal), "codigos": sorted(cod), "pares": pares, "confusiones": conf})
+        return len(pal) - len(cur["palabras"])
+
+    def log_correcciones(self, sha, name, reviewer, eventos):
+        """Bitácora permanente (solo se agrega): cada revisión con lo que dijo el OCR y lo que corrigió la persona."""
+        line = json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "sha": sha, "archivo": name, "revisor": reviewer, "eventos": eventos}, ensure_ascii=False)
+        with self.lock:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            with open(self.dir / "correcciones.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+
+    def _corpus(self, validated):
+        corpus = []
+        for sha, truth, engine_ids, *resto in validated:
+            for eid in engine_ids:
+                segs = (((self.reading(sha, eid) or {}).get("resultado")) or {}).get("segments")
+                if segs:
+                    corpus.append((sha, eid, truth, segs, (resto[0] if resto else {}) or {}))
+        return corpus
+
+    def import_rules(self, candidatas, validated):
+        """Reglas de otro paquete: entran solo si ninguna factura ya validada aquí empeora. Sin facturas con las que
+        probarlas (instalación nueva) entran marcadas «sin_probar». Devuelve (aceptadas, rechazadas, repetidas)."""
+        with self.learn_lock:
+            rules = self.rules()
+            known = {(r["campo"], r["patron"]) for r in rules["reglas"]} | {tuple(x) for x in rules["descartadas"]}
+            corpus = self._corpus(validated)
+            parse = lambda segs, extra: extract.parse_fields(segs, extra)[0]
+            hits = lambda out, truth: {k for k in truth if compare_key(k, out.get(k)) == compare_key(k, truth[k])}
+            extra = self.extra_patterns(rules)
+            base = [hits(parse(c[3], extra), c[2]) for c in corpus]
+            ok, malas, repetidas = [], [], 0
+            for r in candidatas:
+                campo, patron = str(r.get("campo", "")), str(r.get("patron", ""))
+                if campo not in LEARNABLE or not patron or len(patron) > 200:
+                    malas.append(r); continue
+                try:
+                    re.compile(patron)
+                except re.error:
+                    malas.append(r); continue
+                if (campo, patron) in known:
+                    repetidas += 1; continue
+                trial = {**extra, campo: extra.get(campo, []) + [patron]}
+                after = [hits(parse(c[3], trial), c[2]) for c in corpus]
+                if any(b - a for b, a in zip(base, after)):
+                    malas.append(r); self.rule_log("rechazada", r, motivo="importada: empeora facturas ya validadas"); continue
+                nueva = {"campo": campo, "patron": patron, "etiqueta": str(r.get("etiqueta", ""))[:80],
+                         "documentos_corregidos": int(r.get("documentos_corregidos") or 0), "activa": r.get("activa", True) is not False,
+                         "fecha": time.strftime("%Y-%m-%d %H:%M"), "origen": "importada", **({} if corpus else {"sin_probar": True})}
+                rules["reglas"].append(nueva); ok.append(nueva); known.add((campo, patron))
+                self.rule_log("importada", nueva)
+                extra, base = trial, after
+            if ok:
+                rules["version"] += 1
+                _write_json(self.dir / "reglas_aprendidas.json", rules)
+            return ok, malas, repetidas
 
     def extra_patterns(self, rules=None):
         out = defaultdict(list)

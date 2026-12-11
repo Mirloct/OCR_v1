@@ -59,6 +59,18 @@
       <div id="filtros" class="filtros" title="Marca varias opciones. Dentro de un grupo basta cumplir una; entre grupos se deben cumplir todos."></div>
       <div class="scroll"><table id="docs"></table></div>
     </div>
+    <div class="card" id="conocimiento">
+      <h2>Aprendizaje portátil</h2>
+      <p class="muted">Todo lo que corriges (valores, textos, líneas, zonas) se convierte en reglas, plantillas por emisor y vocabulario. Se guarda <b>fuera</b> del proyecto, para que puedas actualizar o borrar el proyecto sin perderlo, y puedes llevarlo a otra carpeta o equipo.</p>
+      <p id="conoinfo"></p>
+      <div class="row">
+        <a class="btn" id="pkgfull" title="Revisiones con tus correcciones, reglas, plantillas y vocabulario. Contiene valores de tus facturas (no las imágenes).">Exportar aprendizaje (completo)</a>
+        <a class="btn ghost" id="pkgrules" title="Solo reglas, plantillas y vocabulario. Sin valores de facturas.">Exportar solo reglas</a>
+        <label class="btn ghost" title="Suma un paquete de aprendizaje. No borra nada ni pisa lo que ya revisaste aquí; las reglas que empeoren lo validado se rechazan.">Importar aprendizaje…
+          <input type="file" id="pkgfile" accept=".zip" hidden></label>
+        <button id="pkgback" class="btn ghost" type="button" hidden>Reincorporar respaldo guardado</button>
+      </div>
+    </div>
   </section>
 
   <section id="tab-revision" hidden>

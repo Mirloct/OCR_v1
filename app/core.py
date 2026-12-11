@@ -11,7 +11,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from . import engines as eng
-from . import confianza, ensemble, extract, glosa, ingest
+from . import conocimiento, confianza, ensemble, extract, glosa, ingest
 from .diagnostics import Diagnostics
 
 SCHEMA = """
@@ -40,6 +40,7 @@ class Core:
         self.progress = {"total": 0, "done": 0, "current": "", "errors": 0}
         self.cancel = threading.Event()
         self.page_cache = OrderedDict()
+        self.respaldo_dir = None  # carpeta FUERA del proyecto donde se guarda el aprendizaje; la fija el servidor
         self._backfill_copies()
         threading.Thread(target=self._worker, daemon=True).start()
 
@@ -292,7 +293,37 @@ class Core:
             self.diag.event("error_aprendizaje", error=self.diag.error_info(e))
             added = []
         self.refresh_report()
+        self.respaldar()
         return added
+
+    def respaldar(self, etiqueta=None):
+        """Guarda el aprendizaje en la carpeta de respaldo (fuera del proyecto) para no perderlo si se borra o actualiza."""
+        if not self.respaldo_dir:
+            return None
+        try:
+            blob = conocimiento.build(self, True)
+            self.respaldo_dir.mkdir(parents=True, exist_ok=True)
+            destinos = [self.respaldo_dir / "conocimiento_actual.zip"]
+            if etiqueta:
+                destinos.append(self.respaldo_dir / f"conocimiento_{etiqueta}_{time.strftime('%Y-%m-%d_%H-%M-%S')}.zip")
+            for d in destinos:
+                tmp = d.with_suffix(".tmp")
+                tmp.write_bytes(blob)
+                tmp.replace(d)
+            return destinos[-1]
+        except Exception as e:
+            self.diag.event("error_respaldo", error=self.diag.error_info(e))
+            return None
+
+    def estado_conocimiento(self):
+        local = {"validaciones": self.q("SELECT COUNT(DISTINCT sha) FROM validations")[0][0],
+                 "reglas": len(self.diag.rules()["reglas"]), "plantillas": len(self.diag.templates())}
+        out = {"local": local, "carpeta": str(self.respaldo_dir) if self.respaldo_dir else None, "respaldo": None}
+        if self.respaldo_dir and (self.respaldo_dir / "conocimiento_actual.zip").exists():
+            man = conocimiento.leer_manifiesto(self.respaldo_dir / "conocimiento_actual.zip")
+            if man:
+                out["respaldo"] = {"creado": man.get("creado"), **man.get("resumen", {})}
+        return out
 
     # ---------- lectura
     def results_for(self, sha):
@@ -304,6 +335,20 @@ class Core:
                 errors[eid] = error
         return ok, errors
 
+    def learned_corrections(self):
+        """(pares, confusiones) que salen de todo lo que corregiste a mano en texto: palabra mal leída → palabra correcta."""
+        mark = self.q("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM validations")[0]
+        if getattr(self, "_pares", (None,))[0] != mark:
+            pares, conf = conocimiento.aprender_pares(json.loads(d) for (d,) in self.q("SELECT data FROM validations"))
+            ext = self.diag.vocab_importado()
+            for a, b in ext["pares"].items():
+                if a not in pares or b[1] > pares[a][1]:
+                    pares[a] = b
+            for k, n in ext["confusiones"].items():
+                conf[k] = max(conf.get(k, 0), n)
+            self._pares = (mark, pares, conf)
+        return self._pares[1], self._pares[2]
+
     def learned_codes(self):
         """Códigos de producto que ya confirmaste: sirven para separarlos de la descripción y corregir lecturas parecidas."""
         mark = self.q("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM validations")[0]
@@ -311,6 +356,7 @@ class Core:
             codes = set()
             for (data,) in self.q("SELECT data FROM validations"):
                 codes.update(str(i["codigo"]).strip() for i in json.loads(data).get("items") or [] if i.get("codigo"))
+            codes.update(self.diag.vocab_importado()["codigos"])
             self._codes = (mark, codes)
         return self._codes[1]
 
@@ -324,6 +370,7 @@ class Core:
                 texts = [i.get("descripcion") or "" for i in v.get("items") or []]
                 texts += [str(v["truth"].get(k) or "") for k in ("emisor", "receptor", "direccion_emisor")]
                 words.update(w for t in texts for w in glosa.WORD.findall(t) if len(w) >= 3)
+            words.update(self.diag.vocab_importado()["palabras"])
             self._words = (mark, words)
         return self._words[1]
 
@@ -355,7 +402,7 @@ class Core:
             kept = self.validation(sha)  # factura ya quitada de la lista pero conservada para el aprendizaje
             if not kept:
                 return None
-            rows = [("(quitada de la lista)", kept.get("kind", "?"), 0, 0, None)]
+            rows = [(kept.get("name") or "(quitada de la lista)", kept.get("kind", "?"), 0, 0, None)]
         name, kind, size, npages, error = rows[0]
         if stats is None:
             stats = self.ranking()[0]
@@ -374,11 +421,12 @@ class Core:
         suggestions = []
         if voted and not reviewed:  # lo ya revisado por una persona no se vuelve a cuestionar
             known = self.learned_words()
+            pares, conf = self.learned_corrections()
             for n, i in enumerate(items):
                 suggestions += [{"campo": "descripcion", "linea": n, **x}
-                                for x in glosa.suggest(i.get("descripcion"), known)]
+                                for x in glosa.suggest(i.get("descripcion"), known, pares=pares, confusiones=conf)]
             for k in ("emisor", "receptor", "direccion_emisor"):
-                suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known, nombre=True)]
+                suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known, nombre=True, pares=pares, confusiones=conf)]
         conf_ocr = confianza.evaluar(voted, res, best_items[1]["items"], issues, suggestions, self.meta(), stats) if voted else None
         conf = (confianza.verificada(conf_ocr) if reviewed else conf_ocr) if conf_ocr else None
         return {"sha": sha, "name": name, "kind": kind, "confidence": conf, "confidence_ocr": conf_ocr, "size": size, "pages": npages, "error": error,
@@ -472,7 +520,7 @@ class Core:
             casos.append((d["confidence_ocr"]["global"]["p"], ok))
         return confianza.calibracion(casos)
 
-    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None, regions=None):
+    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None, regions=None, segundos=None):
         d = self.document(sha)
         if not d or not d["results"]:
             raise ValueError("El documento no tiene resultados que validar")
@@ -489,11 +537,19 @@ class Core:
             clean[k] = norm
         previous = self.validation(sha)
         snapshot = (previous or {}).get("ensemble_at_review") or {k: v["value"] for k, v in d["ensemble"].items()}
-        payload = {"truth": clean, "kind": d["kind"], "ensemble_at_review": snapshot, "note": str(note)[:1000],
-                   "items": self._clean_items(items), "regions": self._clean_regions(regions),
-                   "chosen": {k: v for k, v in (chosen or {}).items() if k in extract.FIELDS and v in d["results"]}}
+        items_final = self._clean_items(items)
+        regions_final = self._clean_regions(regions)
+        chosen_ok = {k: v for k, v in (chosen or {}).items() if k in extract.FIELDS and v in d["results"]}
+        # Registro de corrección: qué propuso el comité y qué hizo la persona (campos, líneas, texto, sugerencias, zonas)
+        eventos = conocimiento.correcciones(d, clean, items_final if items_final is not None else d["items_ocr"], chosen_ok,
+                                            regions_final, d["suggestions"], segundos)
+        payload = {"truth": clean, "kind": d["kind"], "name": d["name"], "ensemble_at_review": snapshot, "note": str(note)[:1000],
+                   "items": items_final, "regions": regions_final, "correcciones": eventos,
+                   "resumen_correcciones": conocimiento.resumen_correcciones(eventos),
+                   "chosen": chosen_ok}
         self.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
                (sha, time.time(), str(reviewer)[:100], json.dumps(payload, ensure_ascii=False)))
+        self.diag.log_correcciones(sha, d["name"], str(reviewer)[:100], eventos)
         if payload["regions"] and clean.get("ruc_emisor") and extract.valid_ruc(clean["ruc_emisor"]):
             self.diag.set_template(clean["ruc_emisor"], payload["regions"])
         self.actividad("revision", f"Factura «{d['name']}» revisada por {str(reviewer)[:40] or 'sin nombre'}")
@@ -601,7 +657,9 @@ class Core:
 
     def learning_summary(self):
         n = self.q("SELECT COUNT(DISTINCT sha) FROM validations")[0][0]
-        return {"facturas_validadas": n, "reglas": len(self.diag.rules()["reglas"])}
+        pares, _ = self.learned_corrections()
+        return {"facturas_validadas": n, "reglas": len(self.diag.rules()["reglas"]), "plantillas": len(self.diag.templates()),
+                "palabras_corregidas": len(pares), "codigos": len(self.learned_codes())}
 
     def wait(self):
         self.queue.join()

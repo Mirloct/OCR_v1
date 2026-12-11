@@ -136,6 +136,13 @@ function colaRevision() {
     desconfianza(b) - desconfianza(a) || (b.conf_debiles || []).length - (a.conf_debiles || []).length || a.name.localeCompare(b.name));
   return [...pend, ...ok.filter(x => x.status !== "pendiente" && x.status !== "validado"), ...ok.filter(x => x.status === "validado")];
 }
+function renderConocimiento() {
+  const c = state.conocimiento; if (!c) return;
+  const l = c.local, r = c.respaldo;
+  $("conoinfo").textContent = `Aquí: ${l.validaciones} factura(s) revisada(s), ${l.reglas} regla(s), ${l.plantillas} plantilla(s) de emisor.` +
+    (r ? ` Respaldo guardado (${r.creado}): ${r.validaciones} revisiones, ${r.reglas} reglas, ${r.plantillas} plantillas en «${c.carpeta}».` : ` Aún sin respaldo en «${c.carpeta || "—"}».`);
+  $("pkgback").hidden = !(r && (r.validaciones > l.validaciones || r.reglas > l.reglas));
+}
 function renderDocs() {
   const d = state.docs;
   const kpi = (v, t) => el("div", {class: "kpi"}, el("b", {text: v}), el("span", {class: "muted", text: t}));
@@ -189,7 +196,7 @@ let sondeo = null;  // un solo ciclo de consulta aunque se encolen varias carpet
 async function refresh() {
   clearTimeout(sondeo);
   state = await api("state");
-  renderEngines(); renderDocs(); renderModels(); renderActivity().catch(() => {});
+  renderEngines(); renderDocs(); renderModels(); renderActivity().catch(() => {}); renderConocimiento();
   const p = state.progress, running = p.done < p.total;
   $("progress").hidden = !running;
   $("bar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
@@ -335,7 +342,7 @@ function tab_silent() {
 
 async function load(sha) {
   doc = await api("doc/" + sha);
-  page = 1; touched = false;
+  page = 1; touched = false; inicioRevision = Date.now();
   $("pick").value = sha; $("saved").textContent = ""; $("note").value = doc.validation?.note || "";
   regions = JSON.parse(JSON.stringify(doc.validation?.regions || {})); zonaActiva = null; $("stage").classList.remove("marcando");
   showPage(); renderFields(); pintarZonas();
@@ -403,6 +410,7 @@ function renderItems() {
   $("itemsinfo").textContent = work.length ? `${work.length} línea(s) de detalle. Quita las que no sean una transacción real.` : "Sin líneas de detalle.";
 }
 // ---- zonas: el revisor marca sobre la imagen dónde está la respuesta de un campo
+let inicioRevision = Date.now();  // para registrar cuánto tarda cada revisión
 let regions = {};            // campo → {p, box} de ESTA factura (se guardan al validar)
 const FILAS = {};            // campo → controles de su fila
 let zonaActiva = null;       // campo que se está marcando
@@ -530,7 +538,7 @@ async function save() {
   const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo);
   if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
   const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => truth[f]));  // una zona sin valor no enseña nada
-  await api("validate", {sha: doc.sha, truth, chosen, items, regions: zonas, reviewer: $("reviewer").value.trim(), note: $("note").value});
+  await api("validate", {sha: doc.sha, truth, chosen, items, regions: zonas, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value});
   touched = false;
   await refresh();
   const next = colaRevision().find(d => d.status === "pendiente" && d.sha !== doc.sha);  // la más desconfiable que quede
@@ -583,7 +591,7 @@ $("purge").onclick = guard(async () => {
 });
 $("resetlearn").onclick = guard(async () => {
   const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};
-  if (!confirm(`Se borrará TODO, incluido lo aprendido (${a.facturas_validadas} facturas validadas y ${a.reglas} reglas). No se puede deshacer. ¿Continuar?`)) return;
+  if (!confirm(`Se borrará TODO, incluido lo aprendido (${a.facturas_validadas} facturas validadas y ${a.reglas} reglas). Antes se guarda una copia de seguridad del aprendizaje (podrás reincorporarla). ¿Continuar?`)) return;
   if (prompt("Para confirmar escribe: REINICIAR") !== "REINICIAR") return;
   await api("delete", {all: true, learning: true}); doc = null; await refresh();
 });
@@ -591,6 +599,14 @@ for (const a of document.querySelectorAll("[data-export]")) {
   const x = a.dataset.export;
   a.href = `/api/${x.endsWith(".zip") ? x : "export." + x}?t=${encodeURIComponent(TOKEN)}`;
 }
+$("pkgfull").href = `/api/aprendizaje.zip?t=${encodeURIComponent(TOKEN)}`;
+$("pkgrules").href = `/api/aprendizaje.zip?datos=0&t=${encodeURIComponent(TOKEN)}`;
+const informe = r => toast(`Aprendizaje sumado: ${r.validaciones} revisiones nuevas (${r.validaciones_existentes} ya estaban), ${r.reglas} reglas` +
+  `${r.reglas_rechazadas ? ` (${r.reglas_rechazadas} rechazadas por empeorar lo ya validado)` : ""}, ${r.plantillas} plantillas.`);
+$("pkgfile").onchange = guard(async e => { const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  if (!confirm(`Se sumará el aprendizaje de «${f.name}» al de esta carpeta. No se borra nada. ¿Continuar?`)) return;
+  informe(await api("aprendizaje_importar", f, true)); await refresh(); });
+$("pkgback").onclick = guard(async () => { informe(await api("aprendizaje_respaldo", {})); await refresh(); });
 $("fullzip").onclick = e => { if (!confirm("Este zip contiene las facturas completas. Compártelo solo si tu institución lo permite. ¿Descargar?")) e.preventDefault(); };
 $("learn").onclick = guard(async () => {
   const r = await api("learn", {});
