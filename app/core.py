@@ -50,7 +50,7 @@ class Core:
             return rows
 
     def meta(self):
-        return {i: {"family": e.family, "prior": e.prior} for i, e in self.registry.items()}
+        return {i: {"family": e.family, "prior": e.prior, "label": e.label} for i, e in self.registry.items()}
 
     def file_bytes(self, sha):
         return (self.dir / "files" / sha).read_bytes()
@@ -375,7 +375,7 @@ class Core:
                        else "reintentar" if why else "al día")
             cg = (d["confidence"] or {}).get("global") or {}
             row = {"confianza": cg.get("p"), "nivel_conf": cg.get("nivel"), "conf_debiles": cg.get("campos_a_revisar") or [],
-                   "conf_motivos": cg.get("motivos") or [],
+                   "conf_motivos": cg.get("motivos") or [], "conf_texto": cg.get("explicacion") or "",
                    "sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
                    "conflicts": 0 if val else conflicts, "issues": len(d["issues"]),
                    "engines": len(d["results"]), "failed": len(d["errors"]), "suggestions": len(d["suggestions"]),

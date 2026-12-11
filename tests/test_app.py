@@ -390,6 +390,20 @@ class Confianza(unittest.TestCase):
         self.assertNotEqual(out["global"]["nivel"], "alta")
         self.assertEqual(confianza.verificada(out)["global"]["nivel"], "verificada")
 
+    def test_explanations_are_specific_not_generic(self):
+        bad = self.voted()
+        bad["total"] = {"value": "9999.00", "level": "conflicto", "support": ["easyocr"], "score": 0.3,
+                        "alternatives": [{"value": "118.00", "engines": ["ppocr_v6", "doctr"]}]}
+        out = self.evalua(bad, ["Subtotal + IGV no cuadra con el total"])
+        meta = {k: {**v, "label": k.upper()} for k, v in self.META.items()}
+        texto = out["campos"]["total"]["explicacion"]
+        self.assertIn("Total", texto)
+        self.assertIn("118.00", texto)       # lo que leyeron los otros motores
+        self.assertNotIn("qué tan probable", texto)
+        g = out["global"]["explicacion"]
+        self.assertIn("Total", g)
+        self.assertIn("limitada por", g)
+
     def test_calibration_reports_levels(self):
         cal = confianza.calibracion([(0.9, True), (0.9, True), (0.5, False)])
         self.assertEqual(cal["facturas"], 3)
@@ -630,6 +644,18 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(acciones[::-1], ["desactivada", "activada", "eliminada"])
             self.assertTrue((Path(tmp) / "reglas_historial.jsonl").exists())
             core.diag.close(); core.db.close()
+
+    def test_special_characters_suggest_fix(self):
+        casos = {"FACTURACIÃ“N DE SERVICIOS": "FACTURACIÓN", "AÃ‘O 2026": "AÑO", "DIRECCIÃ³N": "DIRECCIÓN",
+                 "URBANIZACIÃN LIMA": "URBANIZACIÓN", "ASESORÃ\xadA": "ASESORÍA", "SÃ¡nchez": "Sánchez",
+                 "CASA\u200b BLANCA": "CASA"}
+        for texto, esperado in casos.items():
+            sug = glosa.suggest(texto)
+            self.assertTrue(sug and sug[0]["sugerencia"] == esperado, (texto, sug))
+            self.assertIn(texto.split()[0] if texto.split()[0] != "FACTURACIÃ“N" else "FACTURACIÃ“N", texto)
+        self.assertEqual(glosa.suggest("PAGO S/ 100.00 NORMAL"), [])      # sin falsos avisos
+        self.assertEqual(glosa.suggest("Ó y Ñ válidas: AÑO NIÑO ACCIÓN"), [])  # letras correctas no se tocan
+        self.assertEqual(glosa.apply("AÃ‘O", glosa.suggest("AÃ‘O")), "AÑO")
 
     def test_empty_item_lines_are_dropped(self):
         out = Core._clean_items([{"descripcion": "SERVICIO", "importe": "10.00"}, {"descripcion": "  "}, {}])

@@ -18,8 +18,8 @@ const CONFHELP = "Confianza = qué tan probable es que el valor leído sea corre
 function conf(c, extra = "") {
   if (!c || c.nivel === undefined || c.nivel === null) return el("span", {class: "muted", text: "—"});
   const p = c.p === null || c.p === undefined ? "" : Math.round(c.p * 100) + " %";
-  const why = (c.motivos || []).join(" · ");
-  return el("span", {class: "conf " + c.nivel, title: [CONFHELP, why].filter(Boolean).join("\n\n")},
+  const why = c.explicacion || (c.motivos || []).join(" · ");
+  return el("span", {class: "conf " + c.nivel, title: why},
     el("i", {style: `width:${c.nivel === "verificada" ? 100 : Math.round((c.p || 0) * 100)}%`}),
     el("b", {text: (CONF[c.nivel] || c.nivel) + (p && c.nivel !== "verificada" ? " " + p : "") + extra}));
 }
@@ -90,7 +90,7 @@ function renderDocs() {
   table($("docs"), ["Archivo", "Tipo", "Revisión", "Confianza", "Campos a revisar", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
     shown.map(x => el("tr", {class: "click", onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
       x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]),
-      x.nivel_conf ? conf({nivel: x.nivel_conf, p: x.confianza, motivos: x.conf_motivos}) : "—",
+      x.nivel_conf ? conf({nivel: x.nivel_conf, p: x.confianza, motivos: x.conf_motivos, explicacion: x.conf_texto}) : "—",
       x.status === "validado" ? "—" : (x.conf_debiles || []).map(f => NAME[f]).join(", ") || "—", repeated(x),
       x.mapping, x.numero, x.ruc_emisor, x.emisor, x.fecha_emision, x.moneda, x.total, x.lineas,
       el("div", {class: "glosa", text: x.descripcion || "—", title: x.descripcion || ""}),
@@ -253,7 +253,7 @@ function renderSuggestions() {
   const where = {descripcion: "descripción", emisor: "emisor", receptor: "receptor", direccion_emisor: "dirección"};
   box.replaceChildren(...(list.length ? [el("p", {class: "muted", text: "El OCR pudo cortar o dañar estas palabras. Es solo una sugerencia: el texto leído no cambia hasta que pulses «Aplicar»."})] : []),
     ...list.map(s => {
-      const row = el("div", {class: "sug"}, el("span", {text: `${where[s.campo]}${s.linea !== undefined ? " línea " + (s.linea + 1) : ""}: «${s.texto}» → «${s.sugerencia}»  (${s.motivo})`}));
+      const row = el("div", {class: "sug"}, el("span", {text: `${where[s.campo]}${s.linea !== undefined ? " línea " + (s.linea + 1) : ""}: «${s.texto}» → ${s.sugerencia ? "«" + s.sugerencia + "»" : "quitar ese carácter"}  (${s.motivo})`}));
       row.append(el("button", {class: "btn ghost", type: "button", text: "Aplicar", onclick: () => {
         const target = s.campo === "descripcion" ? document.querySelector(`#items textarea[data-item="${s.linea}"]`)
                                                  : document.querySelector(`#fields input[data-field="${s.campo}"]`);
@@ -368,6 +368,7 @@ $("remove").onclick = guard(async () => {
   await api("delete", {sha: doc.sha}); doc = null; await refresh(); tab("ingesta");
 });
 $("additem").onclick = () => { if (!doc) return; syncItems(); work.push({cantidad: null, unidad: null, descripcion: "", valor_unitario: null, importe: null}); touched = true; renderItems(); };
+$("conffilter").parentElement.title = CONFHELP;
 $("conffilter").onchange = () => renderDocs();
 $("purge").onclick = guard(async () => {
   const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};

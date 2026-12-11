@@ -39,6 +39,17 @@ CAMPOS = list(PESOS) + [k for k in OPCIONALES]
 NUMERO = re.compile(r"^[A-Z0-9]{1,4}-\d{1,10}$")
 
 
+NOMBRES = {"numero": "Serie-número", "tipo_documento": "Tipo", "emisor": "Emisor", "ruc_emisor": "RUC emisor",
+           "direccion_emisor": "Dirección emisor", "receptor": "Receptor", "ruc_receptor": "RUC receptor",
+           "fecha_emision": "Fecha emisión", "fecha_vencimiento": "Vencimiento", "moneda": "Moneda",
+           "forma_pago": "Forma de pago", "subtotal": "Subtotal", "igv": "IGV", "total": "Total",
+           "pendiente": "Neto pendiente", "detraccion": "Detracción", "descripcion": "Descripción"}
+
+
+def _pct(x):
+    return f"{round(100 * x)} %"
+
+
 def nivel(p):
     return "sin_dato" if p is None else "alta" if p >= ALTA else "media" if p >= MEDIA else "baja"
 
@@ -130,7 +141,7 @@ def _acuerdo_texto(f, v, results, meta, stats):
 def _campo(f, v, meta, stats, values, issues, avisos, cuadra, results=None):
     """Devuelve (p, motivos). v es el resultado de la votación para el campo."""
     if v is None or v.get("value") in (None, ""):
-        return None, ["sin dato"]
+        return None, ["sin dato"], None
     why = []
     if v["level"] == "xml":
         a = 1.0
@@ -189,7 +200,30 @@ def _campo(f, v, meta, stats, values, issues, avisos, cuadra, results=None):
     if f in ("ruc_emisor", "ruc_receptor") and any("mismo RUC" in i for i in issues):
         x *= 0.5
         why.append("emisor y receptor tienen el mismo RUC")
-    return a * r * x, why
+    return a * r * x, why, {"a": a, "r": r, "x": x}
+
+
+def _etiqueta(meta, e):
+    return meta.get(e, {}).get("label", e)
+
+
+def _explica_campo(f, v, p, why, partes, meta):
+    """Texto específico de este campo en esta factura (lo que se ve al pasar el mouse)."""
+    nombre = NOMBRES.get(f, f)
+    if p is None or not partes and not v:
+        return f"{nombre}: ningún motor encontró este campo." if p is None or p == 0 else f"{nombre}: sin información."
+    lineas = [f"{nombre}: {_pct(p)} ({nivel(p).capitalize()})"]
+    if v and v.get("support"):
+        lineas.append("Lo leyeron: " + ", ".join(_etiqueta(meta, e) for e in v["support"]) + ".")
+    for alt in (v or {}).get("alternatives", [])[:3]:
+        lineas.append(f"Distinto: {', '.join(_etiqueta(meta, e) for e in alt['engines'])} leyó «{alt['value']}».")
+    if partes:
+        lineas.append(f"Acuerdo entre motores independientes {_pct(partes['a'])} · historial de aciertos "
+                      f"{_pct(partes['r'])} · validaciones {_pct(partes['x'])}.")
+    lineas += ["• " + w[0].upper() + w[1:] for w in why]
+    if not why and p < ALTA:
+        lineas.append("• Pocos motores independientes respaldan este valor.")
+    return "\n".join(lineas)
 
 
 def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats):
@@ -201,20 +235,34 @@ def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats):
         avisos[s["campo"]] = avisos.get(s["campo"], 0) + 1
     campos = {}
     for f in CAMPOS:
+        partes = None
         if f == "descripcion":
             p, why = _descripcion(results, items_ocr, meta, issues, avisos.get("descripcion"))
+            partes = {"a": p, "r": 1.0, "x": 1.0} if p is not None else None
         else:
-            p, why = _campo(f, voted.get(f), meta, stats, values, issues, avisos, cuadra, results)
+            p, why, partes = _campo(f, voted.get(f), meta, stats, values, issues, avisos, cuadra, results)
         if p is None and (f in CLAVE_CRITICA or f in CLAVE_BLANDA):
             p = 0.0  # un campo clave que falta es el peor caso, no un dato omitido
             why = why or ["falta"]
-        campos[f] = {"p": None if p is None else round(min(p, 1.0), 3), "nivel": nivel(p), "motivos": why}
+        campos[f] = {"p": None if p is None else round(min(p, 1.0), 3), "nivel": nivel(p), "motivos": why,
+                     "explicacion": _explica_campo(f, voted.get(f), p, why, partes, meta) if f != "descripcion"
+                     else _explica_desc(p, why)}
     return {"campos": campos, "global": _global(campos, issues, verificada=False)}
+
+
+def _explica_desc(p, why):
+    if p is None:
+        return "Descripción: no se encontró ninguna línea de detalle."
+    lineas = [f"Descripción: {_pct(p)} ({nivel(p).capitalize()})"] + ["• " + w[0].upper() + w[1:] for w in why]
+    if not why and p < ALTA:
+        lineas.append("• Pocos motores independientes respaldan el texto.")
+    return "\n".join(lineas)
 
 
 def _global(campos, issues, verificada):
     if verificada:
-        return {"p": 1.0, "nivel": "verificada", "motivos": ["revisada por una persona"], "campo_mas_debil": None}
+        return {"p": 1.0, "nivel": "verificada", "motivos": ["revisada por una persona"], "campo_mas_debil": None,
+                "explicacion": "Revisada por una persona: esta versión es la final."}
     num = den = 0.0
     for f, c in campos.items():
         if c["p"] is None:
@@ -244,13 +292,27 @@ def _global(campos, issues, verificada):
         lvl = "media"  # alta exige todos los campos clave sólidos y sin alertas de cuadre
     debiles = sorted((f for f in CLAVE_CRITICA + CLAVE_BLANDA if (campos[f]["p"] or 0) < 0.75),
                      key=lambda f: campos[f]["p"] or 0)
-    return {"p": p, "nivel": lvl, "motivos": motivos, "campo_mas_debil": weakest, "campos_a_revisar": debiles}
+    txt = [f"Confianza de la factura: {_pct(p)} ({lvl.capitalize()})."]
+    if weakest and cap < g:
+        txt.append(f"Está limitada por {NOMBRES[weakest]} ({_pct(campos[weakest]['p'] or 0)}): una factura no puede "
+                   f"tener más confianza que su campo clave más débil.")
+    for f in debiles[:6]:
+        c = campos[f]
+        motivo = "; ".join(c["motivos"]) or "pocos motores independientes lo respaldan"
+        txt.append(f"• {NOMBRES[f]} {_pct(c['p'] or 0)}: {motivo}.")
+    txt += [f"• {i}" for i in cuadre]
+    ok = [NOMBRES[f] for f in CLAVE_CRITICA + CLAVE_BLANDA if f not in debiles]
+    if ok:
+        txt.append("Campos clave sólidos: " + ", ".join(ok) + ".")
+    return {"p": p, "nivel": lvl, "motivos": motivos, "campo_mas_debil": weakest, "campos_a_revisar": debiles,
+            "explicacion": "\n".join(txt)}
 
 
 def verificada(ocr):
     """Si una persona revisó la factura, esa versión es la final: confianza 100 % en cada campo presente."""
     campos = {f: {"p": 1.0 if c["p"] is not None else None, "nivel": "verificada" if c["p"] is not None else "sin_dato",
-                  "motivos": ["revisada por una persona"] if c["p"] is not None else []}
+                  "motivos": ["revisada por una persona"] if c["p"] is not None else [],
+                  "explicacion": "Confirmado en la revisión." if c["p"] is not None else ""}
               for f, c in ocr["campos"].items()}
     return {"campos": campos, "global": _global(campos, [], True)}
 

@@ -7,8 +7,10 @@ anota y sugiere; la persona decide en «Validar». Usa el diccionario español d
 Qué detecta:
 - Palabra partida en dos: «SERV CIO», «SERVICI O», «ASESOR IA» (se unen si la unión, o la unión con
   una letra de diferencia, es una palabra conocida y al menos un pedazo no lo es).
-- Caracteres dañados tipo «ACIÃN» (la «Ó» de «ACIÓN» mal codificada): se prueban las vocales
-  acentuadas y la Ñ.
+- Caracteres mal codificados: «FACTURACIÃ“N», «AÃ‘O», «DIRECCIÃ³N» (la «Ó», «Ñ», «ó» de un archivo
+  UTF-8 leído como Windows-1252) se reparan de forma exacta; si solo queda una «Ã» suelta («ACIÃN») se prueban
+  las vocales acentuadas y la Ñ y se elige la que forma una palabra conocida. También se avisan los caracteres
+  de control, invisibles y el símbolo de reemplazo «�».
 No detecta: errores en palabras completas (no se corrige «CASA» por «CAZA»), ni nombres propios.
 """
 import re
@@ -28,6 +30,12 @@ telefonia internet cable energia agua limpieza vigilancia seguridad contrato con
 unidad unidades gratuita gratuito exonerado inafecto gravado operacion operaciones facturacion cuota cuotas servicio
 proveedor cliente receptor emisor direccion urbanizacion avenida jirones calle""".split())
 ACENTUABLES = "ÁÉÍÓÚÑ"
+SOSPECHOSO = re.compile("[ÃÂ\uFFFD\u0080-\u009F\u200B-\u200F\u2028\u2029\uFEFF\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+MOJIBAKE = re.compile("[ÃÂ][\u0080-\u00BF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC"
+                      "\u2013\u2014\u2018-\u201E\u2020-\u2022\u2026\u2030\u2039\u203A\u20AC\u2122]")
+INVISIBLE = re.compile("[\u0080-\u009F\u200B-\u200F\u2028\u2029\uFEFF\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+TOKEN = re.compile(r"\S+")
+BORDE = ".,;:()[]\"'"
 _spell = None
 _index = None
 
@@ -81,6 +89,54 @@ def _joined(joined, extra, exacto=False):
     return best
 
 
+def _recodificar(m):
+    """«Ã“» -> «Ó»: los bytes de un carácter UTF-8 que se leyeron como Windows-1252."""
+    try:
+        raw = bytes(ord(c) if ord(c) < 256 else c.encode("cp1252")[0] for c in m.group(0))
+        return raw.decode("utf-8")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        return m.group(0)
+
+
+def _caracteres(text, extra, nombre):
+    """Sugerencias por caracteres mal codificados o ilegibles. Devuelve ([sugerencias], {tramos ya tratados})."""
+    out, hechos = [], []
+    for m in TOKEN.finditer(text):
+        tok = m.group(0)
+        if not SOSPECHOSO.search(tok):
+            continue
+        core = tok.strip(BORDE)
+        if not core:
+            continue
+        fixed = MOJIBAKE.sub(_recodificar, core)
+        fixed = INVISIBLE.sub("", fixed)
+        motivo = "carácter mal codificado"
+        resto = [c for c in core if c.isascii() and c.isalpha()]
+        if resto and all(c.isupper() for c in resto):  # «DIRECCIÃ³N» -> «DIRECCIÓN», no «DIRECCIóN»
+            fixed = fixed.upper()
+        if re.search("[ÃÂ\uFFFD]", fixed) and len(resto) >= 2:  # quedó un carácter suelto: se prueba qué letra completa una palabra
+            best = None
+            for ch in ACENTUABLES:
+                cand = re.sub("[ÃÂ\uFFFD]", ch, fixed, count=1)
+                if not re.search("[ÃÂ\uFFFD]", cand) and _load() is not None and _known(cand, extra) and (
+                        best is None or _index.get(_fold(cand), (0,))[0] > _index.get(_fold(best), (0,))[0]):
+                    best = cand
+            if best is None:
+                fixed, motivo = re.sub("[ÃÂ\uFFFD]", "", fixed), "carácter ilegible: revisa la palabra"
+            else:
+                fixed = _fit(core, best) if core.isupper() else best
+        elif re.search("[ÃÂ\uFFFD]", fixed):  # símbolo suelto sin letras: no hay nada que adivinar
+            fixed, motivo = re.sub("[ÃÂ\uFFFD]", "", fixed), "carácter ilegible"
+            if not fixed:
+                hechos.append((m.start(), m.end()))
+                out.append({"texto": core, "sugerencia": "", "motivo": motivo})
+                continue
+        hechos.append((m.start(), m.end()))
+        if fixed != core:
+            out.append({"texto": core, "sugerencia": fixed, "motivo": motivo})
+    return out, hechos
+
+
 def suggest(text, extra=(), nombre=False):
     """[{texto, sugerencia, motivo}] para un texto. `extra`: palabras que la persona ya confirmó.
     `nombre`: razón social o dirección; se exige una unión exacta porque abundan siglas y nombres propios
@@ -88,23 +144,14 @@ def suggest(text, extra=(), nombre=False):
     if not text or _load() is None:
         return []
     extra = {_fold(w) for w in extra}
-    spans = list(WORD.finditer(text))
-    out, i = [], 0
+    out, tratados = _caracteres(text, extra, nombre)
+    spans = [m for m in WORD.finditer(text) if not any(a <= m.start() < b for a, b in tratados)]
+    i = 0
     while i < len(spans):
         m = spans[i]
         w = m.group(0)
-        if "Ã" in w:  # «ACIÃN»: carácter dañado
-            fix = None
-            for ch in ACENTUABLES:
-                cand = w.replace("Ã", ch)
-                if _known(cand, extra) and (fix is None or _index.get(_fold(cand), (0,))[0] > _index.get(_fold(fix), (0,))[0]):
-                    fix = cand
-            if fix:
-                out.append({"texto": w, "sugerencia": _fit(w, fix), "motivo": "carácter dañado"})
-            i += 1
-            continue
         nxt = spans[i + 1] if i + 1 < len(spans) else None
-        if nxt and text[m.end():nxt.start()] == " " and "Ã" not in nxt.group(0):
+        if nxt and text[m.end():nxt.start()] == " ":
             a, b = w, nxt.group(0)
             ka, kb = _known(a, extra), _known(b, extra)
             if text[nxt.end():nxt.end() + 1] in ("/", ".") or text[m.start() - 1:m.start()] in ("/", "."):
