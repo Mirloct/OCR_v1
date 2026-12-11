@@ -116,15 +116,22 @@ def _caracteres(text, extra, nombre):
             fixed = fixed.upper()
         if re.search("[ÃÂ\uFFFD]", fixed) and len(resto) >= 2:  # quedó un carácter suelto: se prueba qué letra completa una palabra
             best = None
-            for ch in ACENTUABLES:
+            mayus = bool(resto) and all(c.isupper() for c in resto)
+            for ch in (ACENTUABLES if mayus else ACENTUABLES.lower()):
                 cand = re.sub("[ÃÂ\uFFFD]", ch, fixed, count=1)
                 if not re.search("[ÃÂ\uFFFD]", cand) and _load() is not None and _known(cand, extra) and (
                         best is None or _index.get(_fold(cand), (0,))[0] > _index.get(_fold(best), (0,))[0]):
                     best = cand
+            if best is None:  # terminaciones muy frecuentes aunque la palabra no esté en el diccionario
+                for pat, rep in (("(?i:(?<=[a-z]i)Ã(?=n\\b))", "Ó" if mayus else "ó"), ("(?i:(?<=[a-z])Ã(?=a\\b))", "Í" if mayus else "í")):
+                    guess = re.sub(pat, rep, fixed, count=1)
+                    if guess != fixed:
+                        best, motivo = guess, "carácter mal codificado (terminación habitual)"
+                        break
             if best is None:
                 fixed, motivo = re.sub("[ÃÂ\uFFFD]", "", fixed), "carácter ilegible: revisa la palabra"
             else:
-                fixed = _fit(core, best) if core.isupper() else best
+                fixed = best
         elif re.search("[ÃÂ\uFFFD]", fixed):  # símbolo suelto sin letras: no hay nada que adivinar
             fixed, motivo = re.sub("[ÃÂ\uFFFD]", "", fixed), "carácter ilegible"
             if not fixed:

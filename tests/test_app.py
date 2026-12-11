@@ -648,7 +648,7 @@ class EndToEnd(unittest.TestCase):
     def test_special_characters_suggest_fix(self):
         casos = {"FACTURACIÃ“N DE SERVICIOS": "FACTURACIÓN", "AÃ‘O 2026": "AÑO", "DIRECCIÃ³N": "DIRECCIÓN",
                  "URBANIZACIÃN LIMA": "URBANIZACIÓN", "ASESORÃ\xadA": "ASESORÍA", "SÃ¡nchez": "Sánchez",
-                 "CASA\u200b BLANCA": "CASA"}
+                 "CASA\u200b BLANCA": "CASA", "membresÃ\xada": "membresía", "membresÃa": "membresía"}
         for texto, esperado in casos.items():
             sug = glosa.suggest(texto)
             self.assertTrue(sug and sug[0]["sugerencia"] == esperado, (texto, sug))

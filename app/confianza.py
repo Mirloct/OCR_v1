@@ -222,8 +222,16 @@ def _explica_campo(f, v, p, why, partes, meta):
                       f"{_pct(partes['r'])} · validaciones {_pct(partes['x'])}.")
     lineas += ["• " + w[0].upper() + w[1:] for w in why]
     if not why and p < ALTA:
-        lineas.append("• Pocos motores independientes respaldan este valor.")
+        lineas.append("• " + _razon_generica(v, meta))
     return "\n".join(lineas)
+
+
+def _razon_generica(v, meta):
+    alts = (v or {}).get("alternatives") or []
+    if alts:
+        quien = ", ".join(_etiqueta(meta, e) for a in alts[:2] for e in a["engines"])
+        return f"Otro motor leyó un valor distinto ({quien}), lo que resta confianza."
+    return "Pocos motores independientes respaldan este valor."
 
 
 def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats):
@@ -245,6 +253,8 @@ def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats):
             p = 0.0  # un campo clave que falta es el peor caso, no un dato omitido
             why = why or ["falta"]
         campos[f] = {"p": None if p is None else round(min(p, 1.0), 3), "nivel": nivel(p), "motivos": why,
+                     "razon": (_razon_generica(voted.get(f), meta)[0].lower() + _razon_generica(voted.get(f), meta)[1:]).rstrip(".")
+                     if f != "descripcion" else "",
                      "explicacion": _explica_campo(f, voted.get(f), p, why, partes, meta) if f != "descripcion"
                      else _explica_desc(p, why)}
     return {"campos": campos, "global": _global(campos, issues, verificada=False)}
@@ -298,7 +308,7 @@ def _global(campos, issues, verificada):
                    f"tener más confianza que su campo clave más débil.")
     for f in debiles[:6]:
         c = campos[f]
-        motivo = "; ".join(c["motivos"]) or "pocos motores independientes lo respaldan"
+        motivo = "; ".join(c["motivos"]) or c.get("razon") or "pocos motores independientes lo respaldan"
         txt.append(f"• {NOMBRES[f]} {_pct(c['p'] or 0)}: {motivo}.")
     txt += [f"• {i}" for i in cuadre]
     ok = [NOMBRES[f] for f in CLAVE_CRITICA + CLAVE_BLANDA if f not in debiles]
