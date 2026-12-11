@@ -702,6 +702,21 @@ class EndToEnd(unittest.TestCase):
             self.assertNotIn("'", [c for c in rows[1] if c == "'"])              # vacíos no se convierten en «'»
             core.diag.close(); core.db.close()
 
+    def test_item_amounts_are_editable_and_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            name, data, truth = make_samples.build()[0]
+            sha = core.add(name, data)[0]["sha"]
+            core.enqueue([sha]); core.wait()
+            items = [{"cantidad": "2", "unidad": "NIU", "descripcion": "Servicio", "valor_unitario": "10.50", "importe": "21.00"},
+                     {"cantidad": None, "unidad": None, "descripcion": "", "valor_unitario": None, "importe": "5.00"}]
+            core.validate(sha, {"total": "26.00"}, {}, "Marc", items=items)
+            got = core.document(sha)["items"]
+            self.assertEqual([(i["valor_unitario"], i["importe"]) for i in got], [("10.50", "21.00"), (None, "5.00")])
+            core.validate(sha, {"total": "26.00"}, {}, "Marc", items=[{**items[0], "valor_unitario": "11.00", "importe": "22.00"}])  # corregir de nuevo
+            self.assertEqual(core.document(sha)["items"][0]["importe"], "22.00")
+            self.assertEqual(len(core.document(sha)["items"]), 1)
+
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

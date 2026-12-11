@@ -81,3 +81,6 @@ tr.off td{opacity:.55}
 #actividad li.limpieza,#actividad li.aviso{border-color:var(--bad)}#actividad li.reglas{border-color:var(--warn)}
 #actividad li.curso{border-color:var(--warn);background:#fff8ec}
 @media (max-width:1000px){.shell{display:block}#actividad{position:static;height:auto;max-height:180px}}
+
+input.numitem{padding:4px 6px;text-align:right;font:inherit;border:1px solid var(--line);border-radius:4px}
+input.numitem:first-child{text-align:left}

@@ -309,11 +309,18 @@ function renderSuggestions() {
 }
 
 let work = [];  // líneas de detalle que se están revisando (una por transacción)
-const syncItems = () => document.querySelectorAll("#items textarea").forEach(t => { if (work[+t.dataset.item]) work[+t.dataset.item].descripcion = t.value; });
+const syncItems = () => document.querySelectorAll("#items [data-item]").forEach(t => {
+  const i = work[+t.dataset.item], campo = t.dataset.campo || "descripcion";
+  if (i) i[campo] = campo === "descripcion" ? t.value : (t.value.trim() || null);  // vacío = sin dato, no texto en blanco
+});
+const celda = (n, campo, i, ancho, ayuda) => el("input", {class: "numitem", "data-item": n, "data-campo": campo, value: i[campo] ?? "", title: ayuda,
+  "aria-label": campo.replace("_", " ") + " de la línea " + (n + 1), style: `width:${ancho}`, inputmode: ["cantidad", "valor_unitario", "importe"].includes(campo) ? "decimal" : "text",
+  oninput: () => { touched = true; }});
 function renderItems() {
   table($("items"), ["Cant.", "Unidad", "Descripción (tal cual la factura)", "V. unitario", "Importe", ""],
-    [...work.map((i, n) => el("tr", {}, ...cells([i.cantidad, i.unidad,
-        el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || "", oninput: () => { touched = true; }}), i.valor_unitario, i.importe,
+    [...work.map((i, n) => el("tr", {}, ...cells([celda(n, "cantidad", i, "5em", "Cantidad"), celda(n, "unidad", i, "5em", "Unidad"),
+        el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || "", oninput: () => { touched = true; }}),
+        celda(n, "valor_unitario", i, "7em", "Valor unitario: corrígelo si se leyó mal"), celda(n, "importe", i, "7em", "Importe de la línea: corrígelo si se leyó mal"),
         el("button", {class: "btn danger", type: "button", title: "Esta línea no existe en la factura: quitarla", text: "Quitar línea", onclick: () => {
           syncItems(); work.splice(n, 1); touched = true;
           doc.suggestions = (doc.suggestions || []).filter(s => s.linea !== n).map(s => s.linea > n ? {...s, linea: s.linea - 1} : s);
