@@ -163,7 +163,9 @@ def make_handler(core, token):
                 if url.path == "/api/process":
                     # siempre todos los motores disponibles: la web no puede elegir un subconjunto
                     n = core.enqueue(data.get("shas"), None, bool(data.get("force")))
-                    core.actividad("proceso", f"Procesamiento iniciado: {n} tareas en cola" if n else "Procesar: no había nada pendiente")
+                    en_curso = core.progress["total"] - core.progress["done"] - n
+                    core.actividad("proceso", ("Procesamiento iniciado: " if en_curso <= 0 else f"Ya había un procesamiento en curso: se puso en cola detrás ({en_curso} tareas por terminar). ")
+                                   + f"{n} tareas en cola" if n else "Procesar: no había nada pendiente")
                     return self.send(200, {"queued": n})
                 if url.path == "/api/cancel":
                     core.cancel.set()

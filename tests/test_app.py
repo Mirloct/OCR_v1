@@ -702,6 +702,38 @@ class EndToEnd(unittest.TestCase):
             self.assertNotIn("'", [c for c in rows[1] if c == "'"])              # vacíos no se convierten en «'»
             core.diag.close(); core.db.close()
 
+    def test_queue_runs_batches_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            samples = make_samples.build()
+            a = [x["sha"] for n, d, _ in samples[:2] for x in core.add("A/" + n, d)]
+            b = [x["sha"] for n, d, _ in samples[2:4] for x in core.add("B/" + n, d)]
+            c = [x["sha"] for n, d, _ in samples[4:6] for x in core.add("C/" + n, d)]
+            orden, gate = [], threading.Event()
+
+            def lento(sha, kind, eid):
+                gate.wait(10)                       # la primera tarea espera: así las otras carpetas llegan «con otra procesándose»
+                orden.append(sha)
+                core._mark(sha, eid)
+            core.run_one = lento
+            n1 = core.enqueue(a)
+            n2 = core.enqueue(b)                    # llega con A en curso
+            n3 = core.enqueue(c)                    # y otra más
+            self.assertTrue(n1 and n2 and n3)
+            self.assertEqual(core.progress["total"], n1 + n2 + n3)   # la cola acumula, no reinicia
+            self.assertEqual(core.enqueue(b), 0)                     # lo ya encolado no se duplica
+            gate.set()
+            core.wait()
+            first = {sha: i for i, sha in enumerate(orden)}
+            ult = lambda lote: max(first[s] for s in lote if s in first)
+            prim = lambda lote: min(first[s] for s in lote if s in first)
+            self.assertLess(ult(a), prim(b))                         # A termina completa antes de empezar B
+            self.assertLess(ult(b), prim(c))                         # y B antes que C
+            self.assertEqual(core.progress["done"], core.progress["total"])
+            self.assertEqual(core.progress["current"], "")
+            self.assertEqual(core.enqueue(a, force=True) > 0, True)  # tras terminar, se puede volver a encolar
+            core.wait()
+
     def test_activity_log_and_folder_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)
