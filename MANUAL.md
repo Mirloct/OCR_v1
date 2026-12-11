@@ -94,3 +94,19 @@ En el Resumen, cada factura cuenta una sola vez y los soles no se suman con los 
     python iniciar.py --carpeta C:\ruta\facturas --salida consolidado.xlsx
 
 Lee todos los archivos de la carpeta y genera el Excel directamente.
+
+## Confianza de lectura
+
+Cada campo y cada factura muestran un nivel de confianza (**Alta ≥ 85 %**, **Media 60–85 %**, **Baja < 60 %**) con una barra de color; pasa el mouse para ver por qué.
+
+- Combina el acuerdo entre motores independientes, el historial de aciertos de cada motor (lo que aprendes al validar) y validaciones como el dígito verificador del RUC, el cuadre subtotal + IGV = total y el formato de la serie-número.
+- **Un campo clave débil limita a toda la factura:** si el total, el número, el RUC, el emisor, la dirección o la descripción están dudosos, la factura no puede salir con confianza alta.
+- En «1 · Cargar» puedes filtrar por nivel; en «4 · Resumen» ves cuántas facturas tienen confianza alta y, cuando ya revisaste facturas, si los niveles se cumplen.
+- Mientras no haya facturas revisadas, los porcentajes son una estimación.
+- Las facturas que revisaste aparecen como **Verificada**.
+
+## Descripciones y reglas
+
+- En «2 · Validar», cada línea de detalle tiene **Quitar línea** (si el OCR inventó una descripción que no existe) y **＋ Agregar línea**. Las líneas vacías no se guardan.
+- En «5 · Diagnóstico», cada regla aprendida se puede **Desactivar** (se conserva y se puede reactivar) o **Eliminar** (no se vuelve a aprender sola). Después reprocesa para que surta efecto.
+- El **historial de reglas** (aprendidas, desactivadas, activadas, eliminadas) queda en `data/reglas_historial.jsonl` y no se borra nunca, ni con «Limpiar facturas» ni con «Reiniciar aprendizaje».

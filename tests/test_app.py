@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_samples  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
 
-from app import engines, ensemble, export, extract, glosa, ingest, server, stats  # noqa: E402
+from app import confianza, engines, ensemble, export, extract, glosa, ingest, server, stats  # noqa: E402
 from app.core import Core  # noqa: E402
 
 OFFLINE = {}  # configuración por defecto: sin programas externos
@@ -348,6 +348,55 @@ class Ollama(unittest.TestCase):
             srv.server_close()
 
 
+class Confianza(unittest.TestCase):
+    META = {"ppocr_v6": {"family": "ppocr", "prior": 0.75}, "doctr": {"family": "doctr", "prior": 0.6},
+            "easyocr": {"family": "easyocr", "prior": 0.5}}
+
+    def voted(self, **over):
+        base = {"total": "118.00", "subtotal": "100.00", "igv": "18.00", "numero": "F001-123", "ruc_emisor": "20100070970",
+                "ruc_receptor": "20123456816", "fecha_emision": "2026-12-01", "moneda": "PEN",
+                "emisor": "EMPRESA SAC", "direccion_emisor": "AV LIMA 123", "receptor": "CLIENTE SA", "tipo_documento": "01"}
+        base.update(over)
+        return {k: {"value": v, "level": "consenso", "support": ["ppocr_v6", "doctr"], "score": 1.0}
+                for k, v in base.items() if v is not None}
+
+    def evalua(self, voted, issues=(), desc_ok=True):
+        item = {"descripcion": "SERVICIO DE ASESORIA", "importe": "100.00"}
+        res = {e: {"items": [item] if desc_ok else []} for e in ("ppocr_v6", "doctr")}
+        return confianza.evaluar(voted, res, [item] if desc_ok else [], list(issues), [], self.META, {})
+
+    def test_clean_invoice_is_high(self):
+        g = self.evalua(self.voted())["global"]
+        self.assertEqual(g["nivel"], "alta", g)
+
+    def test_weak_key_field_cannot_hide_in_average(self):
+        # todo bien salvo el total: una factura así NO puede salir con confianza alta
+        bad = self.voted()
+        bad["total"] = {"value": "9999.00", "level": "conflicto", "support": ["easyocr"], "score": 0.3}
+        out = self.evalua(bad, ["Subtotal + IGV no cuadra con el total"])
+        self.assertLess(out["campos"]["total"]["p"], 0.5)
+        self.assertNotEqual(out["global"]["nivel"], "alta")
+        self.assertLessEqual(out["global"]["p"], out["campos"]["total"]["p"] + 0.10 + 1e-9)
+
+    def test_missing_or_invalid_key_fields_penalise(self):
+        for over in ({"numero": None}, {"ruc_emisor": "20100070971"}, {"emisor": None}, {"direccion_emisor": None}):
+            out = self.evalua(self.voted(**over))
+            self.assertNotEqual(out["global"]["nivel"], "alta", over)
+        self.assertNotEqual(self.evalua(self.voted(), desc_ok=False)["global"]["nivel"], "alta")
+
+    def test_single_family_is_not_high_and_review_is_verified(self):
+        one = {k: {**v, "support": ["ppocr_v6"]} for k, v in self.voted().items()}
+        out = self.evalua(one)
+        self.assertNotEqual(out["global"]["nivel"], "alta")
+        self.assertEqual(confianza.verificada(out)["global"]["nivel"], "verificada")
+
+    def test_calibration_reports_levels(self):
+        cal = confianza.calibracion([(0.9, True), (0.9, True), (0.5, False)])
+        self.assertEqual(cal["facturas"], 3)
+        self.assertEqual({n["nivel"] for n in cal["niveles"]}, {"alta", "baja"})
+        self.assertTrue(cal["orientativo"])
+
+
 class EndToEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -530,6 +579,8 @@ class EndToEnd(unittest.TestCase):
 
     def test_exports_saved_in_outputs_with_log_name(self):
         import re
+        original = server.OUTPUTS
+        self.addCleanup(setattr, server, "OUTPUTS", original)
         with tempfile.TemporaryDirectory() as tmp:
             server.OUTPUTS = Path(tmp) / "outputs"
             a = server.save_output(b"x", "xlsx")
@@ -539,6 +590,50 @@ class EndToEnd(unittest.TestCase):
             self.assertNotEqual(a, b)
             self.assertTrue(c.name.endswith("_diagnostico_anonimo.zip"))
             self.assertEqual(sorted(p.read_bytes() for p in server.OUTPUTS.iterdir()), [b"x", b"y", b"z"])
+
+    def test_confidence_levels_fields_and_global(self):
+        sha, truth = self.shas["limpia.png"]
+        d = self.core.document(sha)
+        g = d["confidence"]["global"]
+        self.assertIn(g["nivel"], ("alta", "media", "baja", "verificada"))
+        self.assertTrue(0 <= g["p"] <= 1)
+        for f in extract.CRITICAL:
+            self.assertIn(f, d["confidence"]["campos"])
+        row = next(r for r in self.core.summary()[0] if r["sha"] == sha)
+        self.assertEqual(row["nivel_conf"], g["nivel"])
+        wb = load_workbook(io.BytesIO(export.xlsx(self.core)))
+        self.assertIn("Confianza_campos", wb.sheetnames)
+        head = [c.value for c in wb["Facturas"][1]]
+        self.assertIn("confianza", head)
+        self.assertIn(b"nivel_confianza", export.csv_bytes(self.core))
+        st = stats.compute(export._docs(self.core)[0])
+        self.assertEqual(sum(st["confianza"][k] for k in ("alta", "media", "baja", "verificada")), st["confianza"]["leidas"])
+        self.assertIn("niveles", self.core.calibration())
+
+    def test_rules_toggle_delete_and_history_survive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            rule = {"campo": "total", "patron": "TOT\\s*X", "etiqueta": "TOT X", "documentos_corregidos": 3, "fecha": "-"}
+            (Path(tmp) / "reglas_aprendidas.json").write_text(json.dumps({"version": 1, "reglas": [rule], "descartadas": []}))
+            self.assertEqual(core.diag.extra_patterns(), {"total": ["TOT\\s*X"]})
+            v0 = core.versions()["ppocr_v6"]
+            self.assertTrue(core.diag.set_rule_active(rule["patron"], "total", False, "choca con otra"))
+            self.assertEqual(core.diag.extra_patterns(), {})            # desactivada: no se aplica
+            self.assertEqual(len(core.diag.rules()["reglas"]), 1)       # pero se conserva
+            self.assertNotEqual(core.versions()["ppocr_v6"], v0)        # y obliga a reprocesar
+            core.diag.set_rule_active(rule["patron"], "total", True)
+            core.diag.forget_rule(rule["patron"], "total", "ya no aplica")
+            self.assertEqual(core.diag.rules()["reglas"], [])
+            self.assertIn(["total", rule["patron"]], core.diag.rules()["descartadas"])
+            core.delete(learning=True)  # ni siquiera el reinicio borra el historial
+            acciones = [h["accion"] for h in core.diag.rule_history()]
+            self.assertEqual(acciones[::-1], ["desactivada", "activada", "eliminada"])
+            self.assertTrue((Path(tmp) / "reglas_historial.jsonl").exists())
+            core.diag.close(); core.db.close()
+
+    def test_empty_item_lines_are_dropped(self):
+        out = Core._clean_items([{"descripcion": "SERVICIO", "importe": "10.00"}, {"descripcion": "  "}, {}])
+        self.assertEqual(len(out), 1)
 
     def test_already_mapped_is_not_reprocessed(self):
         sha = self.shas["limpia.png"][0]

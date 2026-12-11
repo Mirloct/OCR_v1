@@ -104,5 +104,15 @@ def compute(docs, top=10):
         for k in CRITICOS:
             if k in d["ensemble"]:
                 levels[d["ensemble"][k]["level"]] += 1
+    niveles = Counter()
+    for d in unicas:
+        g = (d.get("confidence") or {}).get("global")
+        if g:
+            niveles[g["nivel"]] += 1
+    leidas = sum(niveles.values())
+    # «alta» incluye las verificadas por una persona; se informan aparte para no confundir OCR con revisión
+    out["confianza"] = {"leidas": leidas, "alta": niveles["alta"], "media": niveles["media"], "baja": niveles["baja"],
+                        "verificada": niveles["verificada"],
+                        "alta_pct": round(100 * niveles["alta"] / leidas, 1) if leidas else 0.0}
     out["lectura"] = [{"nivel": NIVELES.get(k, k), "campos": levels[k]} for k in NIVELES if levels[k]]
     return out

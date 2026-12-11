@@ -170,6 +170,9 @@ class Diagnostics:
                 (self.dir / "copias").rmdir()  # solo si quedó vacía
             except OSError:
                 pass
+            if rules:
+                for r in self.rules()["reglas"]:
+                    self.rule_log("eliminada", r, motivo="reinicio del aprendizaje")
             for name in ("reporte_rca.md",) + (("reglas_aprendidas.json",) if rules else ()):
                 (self.dir / name).unlink(missing_ok=True)
 
@@ -180,18 +183,56 @@ class Diagnostics:
     def extra_patterns(self, rules=None):
         out = defaultdict(list)
         for r in (rules or self.rules())["reglas"]:
-            out[r["campo"]].append(r["patron"])
+            if r.get("activa", True):  # una regla desactivada se conserva pero no se aplica
+                out[r["campo"]].append(r["patron"])
         return dict(out)
 
-    def forget_rule(self, pattern, field):
+    # ---------- historial de reglas: solo se agrega, nunca se borra (ni al limpiar ni al reiniciar)
+    def rule_log(self, action, rule, **extra):
+        line = json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "accion": action, "campo": rule.get("campo"),
+                           "patron": rule.get("patron"), "etiqueta": rule.get("etiqueta"),
+                           "documentos_corregidos": rule.get("documentos_corregidos"), **extra}, ensure_ascii=False)
+        with self.lock:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            with open(self.dir / "reglas_historial.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+
+    def rule_history(self, limit=300):
+        path = self.dir / "reglas_historial.jsonl"
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines()[-limit:]:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out[::-1]
+
+    def set_rule_active(self, pattern, field, active, reason=""):
+        with self.learn_lock:
+            rules = self.rules()
+            for r in rules["reglas"]:
+                if (r["patron"], r["campo"]) == (pattern, field) and r.get("activa", True) != bool(active):
+                    r["activa"] = bool(active)
+                    rules["version"] += 1
+                    _write_json(self.dir / "reglas_aprendidas.json", rules)
+                    self.rule_log("activada" if active else "desactivada", r, motivo=reason[:300])
+                    self.event("regla_activada" if active else "regla_desactivada", campo=field)
+                    return True
+        return False
+
+    def forget_rule(self, pattern, field, reason=""):
         with self.learn_lock:
             rules = self.rules()
             keep = [r for r in rules["reglas"] if (r["patron"], r["campo"]) != (pattern, field)]
             if len(keep) == len(rules["reglas"]):
                 return
+            gone = next(r for r in rules["reglas"] if (r["patron"], r["campo"]) == (pattern, field))
             rules.update(reglas=keep, version=rules["version"] + 1)
             rules["descartadas"].append([field, pattern])
             _write_json(self.dir / "reglas_aprendidas.json", rules)
+            self.rule_log("eliminada", gone, motivo=reason[:300])
             self.event("regla_descartada", campo=field)
 
     def learn(self, validated):
@@ -237,6 +278,8 @@ class Diagnostics:
                 added.append(rule)
                 extra, base = trial, after
             if added:
+                for r in added:
+                    self.rule_log("aprendida", r)
                 rules["version"] += 1
                 _write_json(self.dir / "reglas_aprendidas.json", rules)
                 self.event("reglas_aprendidas", cantidad=len(added), version=rules["version"],
@@ -287,7 +330,7 @@ class Diagnostics:
             if vals:
                 images[label] = {k: round(sum(v[k] for v in vals) / len(vals), 1) for k in vals[0]} | {"docs": len(vals)}
         return {"documentos_validados": len(validated), "casos": cases, "resumen": summary, "imagenes": images,
-                "causas": CAUSES, "reglas": self.rules()}
+                "causas": CAUSES, "reglas": self.rules(), "historial_reglas": self.rule_history()}
 
     def write_report(self, analysis):
         lines = ["# Análisis de causa raíz", "", f"Documentos validados: {analysis['documentos_validados']}",
@@ -300,6 +343,7 @@ class Diagnostics:
             lines += ["", "## Calidad de imagen (promedio)", "", "```", json.dumps(analysis["imagenes"], indent=1), "```"]
         lines += ["", "## Reglas aprendidas", ""] + (
             [f"- {r['campo']}: «{r['etiqueta']}» ({r['documentos_corregidos']} documentos, {r['fecha']})"
+             + ("" if r.get("activa", True) else " — DESACTIVADA")
              for r in analysis["reglas"]["reglas"]] or ["Ninguna todavía."])
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / "reporte_rca.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -316,7 +360,7 @@ class Diagnostics:
                     for p in (self.dir / folder).rglob("*"):
                         if p.is_file():
                             z.write(p, p.relative_to(self.dir).as_posix())
-                for name in ("reporte_rca.md", "reglas_aprendidas.json"):
+                for name in ("reporte_rca.md", "reglas_aprendidas.json", "reglas_historial.jsonl"):
                     if (self.dir / name).exists():
                         z.write(self.dir / name, name)
                 z.writestr("rca.json", json.dumps(analysis, ensure_ascii=False, indent=1))

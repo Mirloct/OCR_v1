@@ -22,7 +22,7 @@ OUTPUTS = ROOT / "outputs"
 
 def save_output(blob, ext, tag=""):
     """Guarda la exportación en outputs/ con nombre de bitácora: procesamiento_AAAA-MM-DD_HH-MM-SS[_etiqueta].ext"""
-    OUTPUTS.mkdir(exist_ok=True)
+    OUTPUTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
     path = OUTPUTS / f"procesamiento_{stamp}{'_' + tag if tag else ''}.{ext}"
     n = 1
@@ -115,7 +115,7 @@ def make_handler(core, token):
                 page["image"].save(buf, "JPEG", quality=85)
                 return self.send(200, buf.getvalue(), "image/jpeg")
             if path == "/api/stats":
-                return self.send(200, stats.compute(export._docs(core)[0]))
+                return self.send(200, {**stats.compute(export._docs(core)[0]), "calibracion": core.calibration()})
             if path == "/api/diagnostico":
                 analysis = core.analysis()
                 analysis.pop("casos")
@@ -165,8 +165,13 @@ def make_handler(core, token):
                     return self.send(200, {"ok": True})
                 if url.path == "/api/learn":
                     return self.send(200, {"reglas_nuevas": len(core.learn())})
+                if url.path == "/api/rule_active":
+                    core.diag.set_rule_active(data["patron"], data["campo"], data.get("activa") is True,
+                                              str(data.get("motivo") or ""))
+                    core.refresh_report()
+                    return self.send(200, {"ok": True})
                 if url.path == "/api/forget_rule":
-                    core.diag.forget_rule(data["patron"], data["campo"])
+                    core.diag.forget_rule(data["patron"], data["campo"], str(data.get("motivo") or ""))
                     core.refresh_report()
                     return self.send(200, {"ok": True})
                 if url.path == "/api/delete":

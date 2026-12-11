@@ -98,6 +98,7 @@ Lo que ya **validaste** no se relee solo al cambiar las reglas. Para forzar: «r
 | Entorno, versiones, configuración, eventos y resultado completo de cada corrida | `runs/<fecha-hora>/` |
 | Causa raíz de cada error contra tus validaciones | `reporte_rca.md` y pestaña 5 |
 | Etiquetas aprendidas | `reglas_aprendidas.json` |
+| Historial de reglas (no se borra) | `reglas_historial.jsonl` |
 | Exportaciones (Excel, CSV, zips) | carpeta `outputs/`, con nombre `procesamiento_AAAA-MM-DD_HH-MM-SS.xlsx` |
 
 Mejora automática, en segundo plano tras cada validación:

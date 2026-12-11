@@ -49,6 +49,7 @@
           <button id="resetlearn" class="btn ghost danger" title="Borra también todo lo aprendido. No se puede deshacer.">Reiniciar aprendizaje</button>
         </div>
       </div>
+      <div class="row"><label>Filtrar por confianza <select id="conffilter"><option value="">Todas</option><option value="alta">Alta</option><option value="media">Media</option><option value="baja">Baja</option><option value="verificada">Verificada</option></select></label></div>
       <div class="scroll"><table id="docs"></table></div>
     </div>
   </section>
@@ -69,6 +70,7 @@
         <div id="canvas"><div id="stage"><img id="img" alt="Documento original"><div id="hl"></div></div><pre id="astext" hidden></pre></div>
       </div>
       <div class="card">
+        <div id="docconf" class="row"></div>
         <div id="issues"></div>
         <div id="suggest"></div>
         <p class="muted">Haz clic en la propuesta correcta o escribe el valor. Vacío = el campo no existe en el documento.</p>
@@ -80,7 +82,7 @@
           <button id="remove" class="btn danger">Quitar documento</button>
           <span id="saved" class="muted"></span>
         </div>
-        <details open><summary>Descripción y cuotas</summary><p class="muted">La descripción se guarda tal cual la escribas aquí; si la dejas como está, se exporta igual que se leyó de la factura.</p><div class="scroll"><table id="items"></table></div></details>
+        <details open><summary>Descripción y cuotas</summary><p class="muted">La descripción se guarda tal cual la escribas aquí; si la dejas como está, se exporta igual que se leyó de la factura.</p><p class="muted" id="itemsinfo"></p><div class="scroll"><table id="items"></table></div><button id="additem" class="btn ghost" type="button">＋ Agregar línea</button></details>
         <details><summary>Transcripción por motor</summary><select id="tpick"></select><pre id="transcript"></pre></details>
       </div>
     </div>
@@ -102,6 +104,9 @@
     </div>
     <div class="card"><h2>Monto por mes de emisión</h2><div id="gmes"></div></div>
     <div class="card"><h2>Principales emisores</h2><div id="gemi"></div></div>
+    <div class="card"><h2>Confianza de lectura por factura</h2>
+      <p class="muted">Cada factura recibe un nivel de confianza que combina acuerdo entre motores, historial de aciertos y validaciones (RUC, cuadre de montos, formato). Si un campo clave (total, número, emisor, dirección, descripción…) es débil, la factura no puede salir con confianza alta.</p>
+      <div id="rconf" class="kpis"></div><div id="gconf"></div><div id="gcal"></div></div>
     <div class="card"><h2>Estado de revisión</h2><div id="gest"></div></div>
     <div class="card"><h2>Calidad de lectura en campos críticos</h2><p class="muted">Cuántos campos críticos (número, RUC, fecha, moneda, total) coincidieron entre motores y cuántos piden tu revisión.</p><div id="glec"></div></div>
   </section>
@@ -119,7 +124,9 @@
     <div class="card"><h2>Causa raíz de los errores</h2><p class="muted" id="rcainfo"></p><div class="scroll"><table id="rca"></table></div></div>
     <div class="card"><h2>Reglas aprendidas de tus validaciones</h2>
       <p class="muted">Una etiqueta nueva solo se adopta si corrige al menos 2 documentos y no empeora ningún campo de los validados. Se aplica a lo que proceses o reproceses sin validar.</p>
+      <p class="muted">Si una regla aprendida causa conflictos, <b>desactívala</b> (se conserva, pero no se aplica; puedes reactivarla) o <b>elimínala</b> (no se vuelve a aprender sola). Después reprocesa los documentos para que el cambio surta efecto.</p>
       <button id="learn" class="btn ghost">Buscar mejoras ahora</button><div class="scroll"><table id="rules"></table></div></div>
+    <div class="card"><h2>Historial de reglas</h2><p class="muted">Cada regla aprendida, desactivada, activada o eliminada queda registrada aquí y en <code>data/reglas_historial.jsonl</code>. Este historial no se borra ni con «Limpiar facturas» ni con «Reiniciar aprendizaje».</p><div class="scroll"><table id="rulelog"></table></div></div>
   </section>
 </main>
 <div id="toast" hidden></div>

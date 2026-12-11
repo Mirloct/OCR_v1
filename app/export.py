@@ -42,6 +42,11 @@ def _docs(core):
     return [core.document(r[0], stats) for r in core.q("SELECT sha FROM docs ORDER BY added")], ranking
 
 
+def _conf(d):
+    g = ((d.get("confidence") or {}).get("global")) or {}
+    return [g.get("p"), (g.get("nivel") or "").capitalize() or None, "; ".join(g.get("campos_a_revisar") or []) or None]
+
+
 def _txt(c, v):
     c.value = BAD.sub("", v)[:300] if isinstance(v, str) else v
     if isinstance(c.value, str):
@@ -100,6 +105,9 @@ def resumen(wb, st):
     mon = st["monedas_graf"]
     block("Totales por moneda", ["Moneda", "Facturas", "Subtotal", "IGV", "Total"],
           [[m["moneda"], m["facturas"], float(m["subtotal"]), float(m["igv"]), float(m["total"])] for m in st["monedas"]])
+    c = st["confianza"]
+    block("Confianza de lectura (facturas)", ["Nivel", "Facturas"],
+          [["Alta", c["alta"]], ["Media", c["media"]], ["Baja", c["baja"]], ["Verificada por una persona", c["verificada"]]], "0")
     t, e = block("Estado de revisión", ["Estado", "Facturas"], [[k, v] for k, v in st["estado"].items()], "0")
     chart("bar", "Estado de revisión", t, e, 1, "H4")
     if st["por_mes"]["meses"]:
@@ -150,11 +158,15 @@ def xlsx(core):
 
     with_, _copies = stats.repetidas(docs)
     resumen(wb, stats.compute(docs))
-    sheet("Facturas", ["archivo", "estado", "repetida_con"] + FIELDS + ["lineas", "descripcion", "observaciones", "revisor", "sha256"],
-          ([d["name"], "No se pudo leer" if d["error"] else _final(d)[1], "; ".join(with_.get(d["sha"], []))]
+    sheet("Facturas", ["archivo", "estado", "confianza", "nivel_confianza", "campos_a_revisar", "repetida_con"] + FIELDS + ["lineas", "descripcion", "observaciones", "revisor", "sha256"],
+          ([d["name"], "No se pudo leer" if d["error"] else _final(d)[1]] + _conf(d) + ["; ".join(with_.get(d["sha"], []))]
            + [_final(d)[0].get(k) for k in FIELDS] + [len(d["items"]), _glosa(d),
            "; ".join([d["error"]] if d["error"] else d["issues"] + _avisos(d)),
            (d["validation"] or {}).get("reviewer"), d["sha"]] for d in docs), MONEY, ("descripcion", "observaciones"))
+    sheet("Confianza_campos", ["archivo", "campo", "confianza", "nivel", "motivos"],
+          ([d["name"], k, c["p"], c["nivel"].capitalize(), "; ".join(c["motivos"])]
+           for d in docs if d.get("confidence") for k, c in d["confidence"]["campos"].items() if c["p"] is not None
+           or k in __import__("app.confianza", fromlist=["x"]).CLAVE_CRITICA), (), ("motivos",))
     sheet("Detalle", ["archivo", "numero", "linea", "cantidad", "unidad", "descripcion", "valor_unitario", "importe", "origen", "sugerencia"],
           ([d["name"], _final(d)[0].get("numero"), n, i.get("cantidad"), i.get("unidad"), i.get("descripcion"),
             i.get("valor_unitario"), i.get("importe"), d["items_engine"],
@@ -186,12 +198,12 @@ def csv_bytes(core):
     docs, _ = _docs(core)
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["archivo", "estado", "repetida_con"] + FIELDS + ["descripcion"])
+    w.writerow(["archivo", "estado", "confianza", "nivel_confianza", "campos_a_revisar", "repetida_con"] + FIELDS + ["descripcion"])
     with_, _ = stats.repetidas(docs)
     safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" else v
     for d in docs:
         f, status = _final(d)
-        w.writerow([safe(x) for x in [d["name"], "No se pudo leer" if d["error"] else status, "; ".join(with_.get(d["sha"], []))]
+        w.writerow([safe(x) for x in [d["name"], "No se pudo leer" if d["error"] else status] + _conf(d) + ["; ".join(with_.get(d["sha"], []))]
                     + [f.get(k) for k in FIELDS] + [_glosa(d)]])
     return out.getvalue().encode("utf-8-sig")
 

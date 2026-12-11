@@ -9,7 +9,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from . import engines as eng
-from . import ensemble, extract, glosa, ingest
+from . import confianza, ensemble, extract, glosa, ingest
 from .diagnostics import Diagnostics
 
 SCHEMA = """
@@ -303,7 +303,10 @@ class Core:
     def document(self, sha, stats=None):
         rows = self.q("SELECT name, kind, size, pages, error FROM docs WHERE sha=?", (sha,))
         if not rows:
-            return None
+            kept = self.validation(sha)  # factura ya quitada de la lista pero conservada para el aprendizaje
+            if not kept:
+                return None
+            rows = [("(quitada de la lista)", kept.get("kind", "?"), 0, 0, None)]
         name, kind, size, npages, error = rows[0]
         if stats is None:
             stats = self.ranking()[0]
@@ -327,7 +330,9 @@ class Core:
                                 for x in glosa.suggest(i.get("descripcion"), known)]
             for k in ("emisor", "receptor", "direccion_emisor"):
                 suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known, nombre=True)]
-        return {"sha": sha, "name": name, "kind": kind, "size": size, "pages": npages, "error": error,
+        conf_ocr = confianza.evaluar(voted, res, best_items[1]["items"], issues, suggestions, self.meta(), stats) if voted else None
+        conf = (confianza.verificada(conf_ocr) if reviewed else conf_ocr) if conf_ocr else None
+        return {"sha": sha, "name": name, "kind": kind, "confidence": conf, "confidence_ocr": conf_ocr, "size": size, "pages": npages, "error": error,
                 "results": res, "errors": errors, "ensemble": voted, "issues": issues,
                 "items": items, "suggestions": suggestions, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],
                 "items_engine": "revisor" if items is not best_items[1]["items"] else best_items[0],
@@ -368,7 +373,10 @@ class Core:
             mapping = ("—" if d["error"] else "sin procesar" if not d["results"] and not d["errors"]
                        else "desactualizado" if "desactualizado" in why else "faltan motores" if "nuevo" in why
                        else "reintentar" if why else "al día")
-            row = {"sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
+            cg = (d["confidence"] or {}).get("global") or {}
+            row = {"confianza": cg.get("p"), "nivel_conf": cg.get("nivel"), "conf_debiles": cg.get("campos_a_revisar") or [],
+                   "conf_motivos": cg.get("motivos") or [],
+                   "sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
                    "conflicts": 0 if val else conflicts, "issues": len(d["issues"]),
                    "engines": len(d["results"]), "failed": len(d["errors"]), "suggestions": len(d["suggestions"]),
                    "descripcion": extract.glosa_text(d["items"]), "lineas": len(d["items"]),
@@ -382,6 +390,24 @@ class Core:
                     row["repeated_with"] = [o["name"] for o in group if o is not row]
                     row["is_copy"] = row is not group[0]
         return docs, ranking
+
+    def calibration(self):
+        """¿Los niveles de confianza se cumplen? Compara, en facturas ya revisadas, el nivel que daba el OCR
+        con si sus campos clave salieron sin correcciones."""
+        stats = self.ranking()[0]
+        casos = []
+        for (sha,) in self.q("SELECT DISTINCT sha FROM validations"):
+            d = self.document(sha, stats)
+            if not d["confidence_ocr"] or not d["results"]:
+                continue
+            truth, ens = d["validation"]["truth"], {k: v["value"] for k, v in d["ensemble"].items()}
+            ok = all(extract.compare_key(f, truth.get(f)) == extract.compare_key(f, ens.get(f))
+                     for f in confianza.CLAVE_CRITICA + ("emisor", "direccion_emisor"))
+            if d["validation"].get("items") is not None:
+                ok = ok and confianza._norm(extract.glosa_text(d["validation"]["items"])) == \
+                    confianza._norm(extract.glosa_text(d["items_ocr"]))
+            casos.append((d["confidence_ocr"]["global"]["p"], ok))
+        return confianza.calibracion(casos)
 
     def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None):
         d = self.document(sha)
@@ -426,7 +452,8 @@ class Core:
             row = {k: (None if i.get(k) is None else str(i[k])) for k in ("cantidad", "unidad", "descripcion", "valor_unitario", "importe")}
             if any(v is not None and len(v) > 5000 for v in row.values()):
                 raise ValueError("Una descripción supera 5000 caracteres; no se recorta en silencio")
-            out.append(row)
+            if any((v or "").strip() for v in row.values()):  # una línea vacía no es una transacción
+                out.append(row)
         return out
 
     def delete(self, sha=None, learning=False):

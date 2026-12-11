@@ -1,0 +1,248 @@
+"""Nivel de confianza por campo y por factura.
+
+Diseño (basado en la práctica de la literatura de Document AI: señales múltiples, validación semántica y
+agregación que no deja que un campo clave malo quede escondido en un promedio):
+
+  confianza del campo  p = A · R · V
+    A  acuerdo: parte de los motores independientes (familias) que respaldan el valor ganador.
+       Una sola familia pesa poco porque los motores de una familia comparten errores. El XML vale 1.
+    R  fiabilidad histórica: pesos aprendidos de tus validaciones (0.80 + 0.20 · peso del mejor motor).
+    V  validación semántica: dígito verificador del RUC, formato de serie-número, fecha plausible,
+       subtotal + IGV = total, palabras posiblemente cortadas, etc. Cada falla multiplica por un factor < 1.
+
+  confianza de la factura = media geométrica ponderada de los campos (castiga cualquier campo bajo)
+    y TOPE por el peor campo clave: ninguna factura puede tener más confianza que su campo clave más débil
+    (+0.10 en campos críticos, +0.20 en emisor, dirección y descripción). Así no puede darse la contradicción
+    de «factura con confianza alta pero total, número o emisor mal leídos».
+
+Honestidad: mientras no haya facturas validadas, los porcentajes son una estimación (sin calibrar). Con
+validaciones, `calibracion` compara cada nivel contra los aciertos reales.
+"""
+import datetime as dt
+import difflib
+import math
+import re
+from decimal import Decimal
+
+from .ensemble import engine_weight
+from .extract import compare_key, parse_amount, valid_ruc
+
+ALTA, MEDIA = 0.85, 0.60
+FAM = {1: 0.70, 2: 0.92}
+PESOS = {"total": 3, "numero": 3, "ruc_emisor": 3, "emisor": 2, "descripcion": 2, "fecha_emision": 2,
+         "ruc_receptor": 2, "direccion_emisor": 1.5, "moneda": 1.5, "receptor": 1, "subtotal": 1, "igv": 1,
+         "tipo_documento": 0.5}
+CLAVE_CRITICA = ("total", "numero", "ruc_emisor", "ruc_receptor", "fecha_emision", "moneda")
+CLAVE_BLANDA = ("emisor", "direccion_emisor", "descripcion")
+OPCIONALES = ("fecha_vencimiento", "forma_pago", "pendiente", "detraccion")
+CAMPOS = list(PESOS) + [k for k in OPCIONALES]
+NUMERO = re.compile(r"^[A-Z0-9]{1,4}-\d{1,10}$")
+
+
+def nivel(p):
+    return "sin_dato" if p is None else "alta" if p >= ALTA else "media" if p >= MEDIA else "baja"
+
+
+def _fam(ids, meta):
+    return {meta.get(e, {}).get("family", e) for e in ids}
+
+
+def _acuerdo(share, families):
+    return share * (FAM.get(len(families), 1.0))
+
+
+def _dec(v):
+    return Decimal(v) if parse_amount(v) else None
+
+
+def _cuadra(values):
+    s, i, t = (_dec(values.get(k)) for k in ("subtotal", "igv", "total"))
+    if None in (s, i, t):
+        return None
+    return abs(s + i - t) <= Decimal("0.05")
+
+
+def _norm(text):
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def _descripcion(results, items_ocr, meta, issues, avisos):
+    """La descripción sale de las líneas de detalle: se compara el texto entre motores (con tolerancia a
+    pequeñas diferencias de lectura) para saber cuántos motores independientes coinciden."""
+    texts = {}
+    for eid, r in results.items():
+        t = _norm(" ".join((i.get("descripcion") or "") for i in r.get("items") or []))
+        if t:
+            texts[eid] = t
+    if not texts and not any((i.get("descripcion") or "").strip() for i in items_ocr):
+        return None, ["no se encontró descripción"]
+    groups = []
+    for eid, t in texts.items():
+        for g in groups:
+            if difflib.SequenceMatcher(None, g["t"], t).ratio() >= 0.92:
+                g["e"].append(eid)
+                break
+        else:
+            groups.append({"t": t, "e": [eid]})
+    why = []
+    if groups:
+        groups.sort(key=lambda g: len(_fam(g["e"], meta)), reverse=True)
+        top = groups[0]
+        fams = _fam(top["e"], meta)
+        share = len(fams) / max(1, len(_fam(texts, meta)))
+        a = _acuerdo(share, fams)
+        r = 0.80 + 0.20 * max(meta.get(e, {}).get("prior", 0.5) for e in top["e"])
+        if len(fams) == 1:
+            why.append("solo una familia de motores leyó la descripción")
+        if len(groups) > 1:
+            why.append("los motores leen textos distintos")
+    else:
+        a, r = 0.5, 0.9
+        why.append("descripción sin respaldo de motores")
+    v = 1.0
+    if avisos:
+        v *= 0.8
+        why.append("palabras posiblemente cortadas")
+    if any("ítems no cuadra" in i for i in issues):
+        v *= 0.75
+        why.append("las líneas no suman el subtotal")
+    return a * r * v, why
+
+
+def _campo(f, v, meta, stats, values, issues, avisos, cuadra):
+    """Devuelve (p, motivos). v es el resultado de la votación para el campo."""
+    if v is None or v.get("value") in (None, ""):
+        return None, ["sin dato"]
+    why = []
+    if v["level"] == "xml":
+        a = 1.0
+    else:
+        fams = _fam(v.get("support") or [], meta)
+        a = _acuerdo(v.get("score") or 0, fams)
+        if len(fams) <= 1 and v["level"] != "memoria":
+            why.append("lo leyó una sola familia de motores")
+        if v["level"] in ("conflicto", "no_cuadra"):
+            why.append("los motores no coinciden")
+        if v["level"] in ("aritmetica", "memoria"):
+            a = max(a, 0.85)
+    best = max([engine_weight(e, f, meta.get(e, {}).get("prior", 0.5), stats) for e in v.get("support") or []] or [0.5])
+    r = 0.80 + 0.20 * best
+    val = v["value"]
+    x = 1.0
+    if f.startswith("ruc") and not valid_ruc(compare_key(f, val)):
+        x *= 0.3
+        why.append("el dígito verificador del RUC no es válido")
+    if f == "numero" and not NUMERO.match(str(val).upper()):
+        x *= 0.5
+        why.append("el formato serie-número no es el esperado")
+    if f == "fecha_emision":
+        try:
+            d = dt.date.fromisoformat(str(val))
+            if d > dt.date.today() + dt.timedelta(days=1) or d < dt.date.today() - dt.timedelta(days=3650):
+                raise ValueError
+        except ValueError:
+            x *= 0.4
+            why.append("fecha fuera de lo plausible")
+    if f == "moneda" and str(val).upper() not in ("PEN", "USD", "EUR"):
+        x *= 0.6
+        why.append("moneda no reconocida")
+    if f in ("subtotal", "igv", "total"):
+        if not parse_amount(val) or Decimal(val) <= 0 and f != "igv":
+            x *= 0.3
+            why.append("monto no válido")
+        if cuadra is False:
+            x *= 0.55
+            why.append("subtotal + IGV no cuadra con el total")
+        elif cuadra:
+            a = min(1.0, a + 0.10)  # el cuadre aritmético es evidencia independiente
+    if f in ("emisor", "receptor", "direccion_emisor"):
+        letters = sum(c.isalpha() for c in str(val))
+        if len(str(val)) < 3 or letters < 0.5 * len(str(val)):
+            x *= 0.5
+            why.append("el texto no parece un nombre")
+        if avisos.get(f):
+            x *= 0.8
+            why.append("palabras posiblemente cortadas")
+    if f in ("ruc_emisor", "ruc_receptor") and any("mismo RUC" in i for i in issues):
+        x *= 0.5
+        why.append("emisor y receptor tienen el mismo RUC")
+    return a * r * x, why
+
+
+def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats):
+    """Confianza del OCR (sin tener en cuenta revisiones humanas)."""
+    values = {k: v["value"] for k, v in voted.items()}
+    cuadra = _cuadra(values)
+    avisos = {}
+    for s in suggestions:
+        avisos[s["campo"]] = avisos.get(s["campo"], 0) + 1
+    campos = {}
+    for f in CAMPOS:
+        if f == "descripcion":
+            p, why = _descripcion(results, items_ocr, meta, issues, avisos.get("descripcion"))
+        else:
+            p, why = _campo(f, voted.get(f), meta, stats, values, issues, avisos, cuadra)
+        if p is None and (f in CLAVE_CRITICA or f in CLAVE_BLANDA):
+            p = 0.0  # un campo clave que falta es el peor caso, no un dato omitido
+            why = why or ["falta"]
+        campos[f] = {"p": None if p is None else round(min(p, 1.0), 3), "nivel": nivel(p), "motivos": why}
+    return {"campos": campos, "global": _global(campos, issues, verificada=False)}
+
+
+def _global(campos, issues, verificada):
+    if verificada:
+        return {"p": 1.0, "nivel": "verificada", "motivos": ["revisada por una persona"], "campo_mas_debil": None}
+    num = den = 0.0
+    for f, c in campos.items():
+        if c["p"] is None:
+            continue
+        w = PESOS.get(f, 0.5)
+        num += w * math.log(max(c["p"], 0.02))
+        den += w
+    g = math.exp(num / den) if den else 0.0
+    cap, weakest = 1.0, None
+    for f in CLAVE_CRITICA + CLAVE_BLANDA:
+        p = campos[f]["p"] if campos[f]["p"] is not None else 0.0
+        margen = 0.10 if f in CLAVE_CRITICA else 0.20
+        if p + margen < cap:
+            cap, weakest = p + margen, f
+    p = min(g, cap)
+    motivos = []
+    if weakest and cap < g:
+        motivos.append(f"limitada por el campo clave más débil: {weakest}")
+    cuadre = [i for i in issues if "no cuadra" in i or "dígito verificador" in i]
+    if cuadre:
+        p *= 0.9
+        motivos += cuadre
+    p = round(max(0.0, min(p, 1.0)), 3)
+    lvl = nivel(p)
+    if lvl == "alta" and (any(campos[f]["p"] is None or campos[f]["p"] < 0.75 for f in CLAVE_CRITICA)
+                          or any((campos[f]["p"] or 0) < 0.60 for f in CLAVE_BLANDA) or cuadre):
+        lvl = "media"  # alta exige todos los campos clave sólidos y sin alertas de cuadre
+    debiles = sorted((f for f in CLAVE_CRITICA + CLAVE_BLANDA if (campos[f]["p"] or 0) < 0.75),
+                     key=lambda f: campos[f]["p"] or 0)
+    return {"p": p, "nivel": lvl, "motivos": motivos, "campo_mas_debil": weakest, "campos_a_revisar": debiles}
+
+
+def verificada(ocr):
+    """Si una persona revisó la factura, esa versión es la final: confianza 100 % en cada campo presente."""
+    campos = {f: {"p": 1.0 if c["p"] is not None else None, "nivel": "verificada" if c["p"] is not None else "sin_dato",
+                  "motivos": ["revisada por una persona"] if c["p"] is not None else []}
+              for f, c in ocr["campos"].items()}
+    return {"campos": campos, "global": _global(campos, [], True)}
+
+
+def calibracion(casos):
+    """casos: [(p_global, acertó_todo_lo_clave)] de facturas ya revisadas.
+    Muestra, por nivel, cuántas salieron sin correcciones en campos clave."""
+    out = {"facturas": len(casos), "niveles": []}
+    for n in ("alta", "media", "baja"):
+        sel = [(p, ok) for p, ok in casos if nivel(p) == n]
+        if sel:
+            out["niveles"].append({"nivel": n, "facturas": len(sel),
+                                   "confianza_media": round(sum(p for p, _ in sel) / len(sel), 3),
+                                   "sin_correcciones": round(sum(ok for _, ok in sel) / len(sel), 3)})
+    out["error_calibracion"] = round(sum(abs(x["confianza_media"] - x["sin_correcciones"]) * x["facturas"]
+                                         for x in out["niveles"]) / len(casos), 3) if casos else None
+    out["orientativo"] = len(casos) < 20
+    return out

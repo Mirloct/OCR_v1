@@ -60,3 +60,12 @@ textarea.glosa{width:100%;min-height:42px;font:inherit;border:1px solid var(--li
 td .rep{display:block;font-size:11px;color:var(--warn);margin-top:2px}
 #suggest{margin-bottom:8px}
 .sug{display:flex;gap:10px;align-items:center;justify-content:space-between;background:#eef6f9;border-radius:6px;padding:5px 10px;margin-bottom:4px}
+
+.conf{position:relative;display:inline-block;min-width:96px;border-radius:6px;overflow:hidden;background:#eceff1;vertical-align:middle;white-space:nowrap}
+.conf i{position:absolute;left:0;top:0;bottom:0;opacity:.35}
+.conf b{position:relative;display:block;padding:2px 8px;font-size:11px;font-weight:700}
+.conf.alta i,.conf.verificada i{background:var(--ok)}.conf.alta,.conf.verificada{color:var(--ok)}
+.conf.media i{background:var(--warn)}.conf.media{color:var(--warn)}
+.conf.baja i{background:var(--bad)}.conf.baja{color:var(--bad)}
+.conf.sin_dato{color:var(--muted)}
+tr.off td{opacity:.55}

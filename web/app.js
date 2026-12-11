@@ -13,6 +13,16 @@ const el = (tag, props = {}, ...kids) => {
 };
 const LEVEL = {xml: "XML", consenso: "consenso", mayoria: "mayoría", unico: "un solo motor", conflicto: "conflicto",
   aritmetica: "elegido por cuadre", memoria: "validado antes (mismo RUC)", no_cuadra: "no cuadra", sin_dato: "sin dato"};
+const CONF = {alta: "Alta", media: "Media", baja: "Baja", verificada: "Verificada", sin_dato: "Sin dato"};
+const CONFHELP = "Confianza = qué tan probable es que el valor leído sea correcto: acuerdo entre motores independientes, historial de aciertos, y validaciones (RUC, cuadre de montos, formato). Alta ≥ 85 %, Media 60–85 %, Baja < 60 %.";
+function conf(c, extra = "") {
+  if (!c || c.nivel === undefined || c.nivel === null) return el("span", {class: "muted", text: "—"});
+  const p = c.p === null || c.p === undefined ? "" : Math.round(c.p * 100) + " %";
+  const why = (c.motivos || []).join(" · ");
+  return el("span", {class: "conf " + c.nivel, title: [CONFHELP, why].filter(Boolean).join("\n\n")},
+    el("i", {style: `width:${c.nivel === "verificada" ? 100 : Math.round((c.p || 0) * 100)}%`}),
+    el("b", {text: (CONF[c.nivel] || c.nivel) + (p && c.nivel !== "verificada" ? " " + p : "") + extra}));
+}
 const NAME = {numero: "Serie-número", tipo_documento: "Tipo", emisor: "Emisor", ruc_emisor: "RUC emisor",
   direccion_emisor: "Dirección emisor", receptor: "Receptor", ruc_receptor: "RUC receptor", fecha_emision: "Fecha emisión",
   fecha_vencimiento: "Vencimiento", moneda: "Moneda", forma_pago: "Forma de pago", subtotal: "Subtotal", igv: "IGV",
@@ -69,12 +79,19 @@ function renderDocs() {
   const kpi = (v, t) => el("div", {class: "kpi"}, el("b", {text: v}), el("span", {class: "muted", text: t}));
   $("kpis").replaceChildren(kpi(d.length, "archivos"), kpi(d.filter(x => x.status === "validado").length, "revisadas ✓"),
     kpi(d.filter(x => x.status === "pendiente").length, "por revisar"),
+    kpi(d.filter(x => x.nivel_conf === "alta").length, "confianza alta (OCR)"),
+    kpi(d.filter(x => x.nivel_conf === "media").length, "confianza media"),
+    kpi(d.filter(x => x.nivel_conf === "baja").length, "confianza baja"),
     kpi(d.filter(x => x.conflicts).length, "con campos en conflicto"),
     kpi(d.filter(x => x.is_copy).length, "copias de otra factura"),
     kpi(d.filter(x => x.status === "error" || x.status === "fallido").length, "no se pudieron leer"));
-  table($("docs"), ["Archivo", "Tipo", "Revisión", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
-    d.map(x => el("tr", {class: "click", onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
-      x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]), repeated(x),
+  const only = $("conffilter").value;
+  const shown = only ? d.filter(x => x.nivel_conf === only) : d;
+  table($("docs"), ["Archivo", "Tipo", "Revisión", "Confianza", "Campos a revisar", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
+    shown.map(x => el("tr", {class: "click", onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
+      x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]),
+      x.nivel_conf ? conf({nivel: x.nivel_conf, p: x.confianza, motivos: x.conf_motivos}) : "—",
+      x.status === "validado" ? "—" : (x.conf_debiles || []).map(f => NAME[f]).join(", ") || "—", repeated(x),
       x.mapping, x.numero, x.ruc_emisor, x.emisor, x.fecha_emision, x.moneda, x.total, x.lineas,
       el("div", {class: "glosa", text: x.descripcion || "—", title: x.descripcion || ""}),
       x.error || [x.conflicts ? "conflictos: " + x.conflicts : "", x.issues ? "observaciones: " + x.issues : "", x.suggestions ? "palabras por revisar: " + x.suggestions : "",
@@ -157,6 +174,15 @@ async function renderSummary() {
   bars($("gmes"), s.por_mes.meses.map((m, i) => ({label: m, values: mon.map(c => s.por_mes.valores[c][i])})), mon);
   bars($("gemi"), s.top_emisores.map(e => ({label: `${e.emisor || e.ruc} (${e.facturas})`, values: mon.map(c => e.totales[c])})), mon);
   bars($("gest"), Object.entries(s.estado).map(([k, v]) => ({label: k, values: [v]})), ["Facturas"], String);
+  const c = s.confianza, k = s.calibracion;
+  $("rconf").replaceChildren(
+    kpi(`${c.alta} de ${c.leidas}`, `facturas con confianza ALTA (${c.alta_pct} %)`), kpi(c.media, "confianza media"),
+    kpi(c.baja, "confianza baja: revisar primero"), kpi(c.verificada, "verificadas por una persona"));
+  bars($("gconf"), [["Alta", c.alta], ["Media", c.media], ["Baja", c.baja], ["Verificada", c.verificada]].map(([l, v]) => ({label: l, values: [v]})), ["Facturas"], String);
+  $("gcal").replaceChildren(el("p", {class: "muted", text: k.facturas
+    ? `Con ${k.facturas} facturas revisadas: de las que el OCR marcó con cada nivel, este porcentaje salió sin correcciones en campos clave.` + (k.orientativo ? " Con menos de 20 revisadas es solo orientativo." : "")
+    : "Aún no hay facturas revisadas: los porcentajes son una estimación sin calibrar. Al validar facturas se compararán con los aciertos reales."}),
+    ...k.niveles.map(n => el("div", {}, el("b", {text: `${CONF[n.nivel]}: `}), `${n.facturas} facturas · confianza media ${Math.round(100 * n.confianza_media)} % · sin correcciones ${Math.round(100 * n.sin_correcciones)} %`)));
   bars($("glec"), s.lectura.map(x => ({label: x.nivel, values: [x.campos]})), ["Campos"], String);
 }
 async function renderDiagnostics() {
@@ -167,11 +193,24 @@ async function renderDiagnostics() {
     : "Valida facturas para ver por qué falla cada motor.";
   table($("rca"), ["Motor", "Campo", "Causa", "Errores", "De"], d.resumen.slice(0, 40).map(r =>
     el("tr", {}, ...cells([label(r.motor), NAME[r.campo], el("span", {title: d.causas[r.causa], text: d.causas[r.causa]}), r.errores, r.de]))));
-  table($("rules"), ["Campo", "Etiqueta", "Docs corregidos", "Fecha", ""], d.reglas.reglas.map(r =>
-    el("tr", {}, ...cells([NAME[r.campo], r.etiqueta, r.documentos_corregidos, r.fecha,
-      el("button", {class: "btn danger", type: "button", text: "Quitar", onclick: guard(async () => {
-        await api("forget_rule", {patron: r.patron, campo: r.campo}); await renderDiagnostics();
-      })})]))));
+  const act = (r, activa, text, cls) => el("button", {class: "btn " + cls, type: "button", text, onclick: guard(async () => {
+    await api("rule_active", {patron: r.patron, campo: r.campo, activa}); await renderDiagnostics();
+    toast(activa ? "Regla activada. Reprocesa para aplicarla." : "Regla desactivada. Reprocesa para dejar de aplicarla.");
+  })});
+  table($("rules"), ["Campo", "Etiqueta", "Docs corregidos", "Fecha", "Estado", ""], d.reglas.reglas.map(r => {
+    const on = r.activa !== false;
+    return el("tr", {class: on ? "" : "off"}, ...cells([NAME[r.campo], r.etiqueta, r.documentos_corregidos, r.fecha,
+      tag(on ? "revisada" : "pendiente", on ? "Activa" : "Desactivada", on ? "Se aplica al leer facturas" : "Guardada pero sin aplicar"),
+      el("span", {class: "row"}, on ? act(r, false, "Desactivar", "ghost") : act(r, true, "Activar", "ghost"),
+        el("button", {class: "btn danger", type: "button", text: "Eliminar", onclick: guard(async () => {
+          if (!confirm(`¿Eliminar la regla «${r.etiqueta}» (${NAME[r.campo]})? No se volverá a aprender sola. Queda registrada en el historial.`)) return;
+          await api("forget_rule", {patron: r.patron, campo: r.campo}); await renderDiagnostics();
+        })}))]));
+  }));
+  const ACC = {aprendida: "Aprendida", desactivada: "Desactivada", activada: "Activada", eliminada: "Eliminada"};
+  table($("rulelog"), ["Fecha", "Acción", "Campo", "Etiqueta", "Detalle"], (d.historial_reglas || []).map(h =>
+    el("tr", {}, ...cells([h.t, ACC[h.accion] || h.accion, NAME[h.campo] || h.campo, h.etiqueta,
+      h.motivo || (h.documentos_corregidos ? `corrigió ${h.documentos_corregidos} documentos` : "")]))));
 }
 async function open(sha) { tab_silent(); await load(sha); }
 function tab_silent() {
@@ -226,6 +265,20 @@ function renderSuggestions() {
     }));
 }
 
+let work = [];  // líneas de detalle que se están revisando (una por transacción)
+const syncItems = () => document.querySelectorAll("#items textarea").forEach(t => { if (work[+t.dataset.item]) work[+t.dataset.item].descripcion = t.value; });
+function renderItems() {
+  table($("items"), ["Cant.", "Unidad", "Descripción (tal cual la factura)", "V. unitario", "Importe", ""],
+    [...work.map((i, n) => el("tr", {}, ...cells([i.cantidad, i.unidad,
+        el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || "", oninput: () => { touched = true; }}), i.valor_unitario, i.importe,
+        el("button", {class: "btn danger", type: "button", title: "Esta línea no existe en la factura: quitarla", text: "Quitar línea", onclick: () => {
+          syncItems(); work.splice(n, 1); touched = true;
+          doc.suggestions = (doc.suggestions || []).filter(s => s.linea !== n).map(s => s.linea > n ? {...s, linea: s.linea - 1} : s);
+          renderItems(); renderSuggestions();
+        }})]))),
+     ...doc.cuotas.map(c => el("tr", {}, ...cells(["Cuota " + c.numero, "", "vence " + c.fecha, "", c.importe, ""])))]);
+  $("itemsinfo").textContent = work.length ? `${work.length} línea(s) de detalle. Quita las que no sean una transacción real.` : "Sin líneas de detalle.";
+}
 function renderFields() {
   const blind = $("blind").checked, v = doc.validation;
   $("issues").replaceChildren(...doc.issues.map(i => el("div", {text: i})),
@@ -258,14 +311,14 @@ function renderFields() {
     input.addEventListener("focus", () => highlight(f, ens.support.length ? ens.support : engines));
     mark();
     return el("tr", {}, el("td", {class: "name", text: NAME[f] + (state.critical.includes(f) ? " *" : "")},
-      blind ? null : tag(ens.level, LEVEL[ens.level])), el("td", {}, input, el("div", {class: "cands"}, ...buttons)));
+      blind ? null : conf(doc.confidence?.campos?.[f]), blind ? null : el("div", {}, tag(ens.level, LEVEL[ens.level]))), el("td", {}, input, el("div", {class: "cands"}, ...buttons)));
   });
+  const g = doc.confidence?.global;
+  $("docconf").replaceChildren(...(blind || !g ? [] : [el("b", {text: "Confianza de la factura: "}), conf(g),
+    el("span", {class: "muted", text: g.nivel === "verificada" ? "  Ya la revisaste." : (g.motivos?.length ? "  " + g.motivos.join(" · ") : "")})]));
   table($("fields"), ["Campo (* crítico)", "Valor final y propuestas por motor"], rows);
-  table($("items"), ["Cant.", "Unidad", "Descripción (tal cual la factura)", "V. unitario", "Importe"],
-    [...doc.items.map((i, n) => el("tr", {}, ...cells([i.cantidad, i.unidad,
-        el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || ""}), i.valor_unitario, i.importe]))),
-     ...doc.cuotas.map(c => el("tr", {}, ...cells(["Cuota " + c.numero, "", "vence " + c.fecha, "", c.importe])))]);
-  for (const a of document.querySelectorAll("#items textarea")) a.addEventListener("input", () => { touched = true; });
+  work = doc.items.map(i => ({...i}));
+  renderItems();
   renderSuggestions();
   const t = $("tpick");
   t.replaceChildren(...engines.map(e => el("option", {value: e, text: `${label(e)} · ${doc.results[e].seconds}s`})));
@@ -283,7 +336,10 @@ async function save() {
   }
   const empty = state.critical.filter(f => !truth[f]);
   if (empty.length && !confirm(`Campos críticos vacíos: ${empty.map(f => NAME[f]).join(", ")}.\n¿Confirmas que no existen en el documento?`)) return;
-  const items = doc.items.map((i, n) => ({...i, descripcion: document.querySelector(`#items textarea[data-item="${n}"]`)?.value ?? i.descripcion}));
+  syncItems();
+  // una línea sin descripción ni montos no es una transacción: no se guarda como caja vacía
+  const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario);
+  if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
   await api("validate", {sha: doc.sha, truth, chosen, items, reviewer: $("reviewer").value.trim(), note: $("note").value});
   touched = false;
   await refresh();
@@ -311,6 +367,8 @@ $("remove").onclick = guard(async () => {
   if (!confirm(`¿Quitar «${doc.name}» de la lista? Su validación y lo aprendido se conservan.`)) return;
   await api("delete", {sha: doc.sha}); doc = null; await refresh(); tab("ingesta");
 });
+$("additem").onclick = () => { if (!doc) return; syncItems(); work.push({cantidad: null, unidad: null, descripcion: "", valor_unitario: null, importe: null}); touched = true; renderItems(); };
+$("conffilter").onchange = () => renderDocs();
 $("purge").onclick = guard(async () => {
   const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};
   if (!confirm("Se vaciará la lista de facturas, sus archivos y sus resultados.\n\nSe CONSERVA lo aprendido: " +
