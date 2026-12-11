@@ -717,6 +717,35 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(core.document(sha)["items"][0]["importe"], "22.00")
             self.assertEqual(len(core.document(sha)["items"]), 1)
 
+    def test_duplicates_report_existing_and_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            name, data, truth = make_samples.build()[0]
+            first = core.add("enero/" + name, data)[0]
+            again = core.add("febrero/" + name, data)[0]                  # contenido idéntico, otra carpeta
+            self.assertTrue(again["duplicate"])
+            self.assertEqual(again["existing"], "enero/" + name)
+            self.assertEqual(core.add("x/" + name, data)[0]["sha"], first["sha"])
+
+    def test_reprocess_all_keeps_reviewed_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            ss = make_samples.build()
+            a = core.add(ss[0][0], ss[0][1])[0]["sha"]
+            b = core.add(ss[1][0], ss[1][1])[0]["sha"]
+            core.enqueue([a, b]); core.wait()
+            core.validate(a, {"total": "1.00"}, {}, "Marc")
+            antes = core.q("SELECT sha, engine, ts FROM results WHERE sha=?", (a,))
+            visto = []
+            orig = core.run_one
+            core.run_one = lambda sha, kind, eid: (visto.append(sha), orig(sha, kind, eid))
+            core.enqueue(None, None, True); core.wait()                # «reprocesar todo»
+            self.assertIn(b, visto)
+            self.assertNotIn(a, visto)                                  # la revisada no se relee
+            self.assertEqual(core.q("SELECT sha, engine, ts FROM results WHERE sha=?", (a,)), antes)
+            core.enqueue([a], None, True, include_validated=True); core.wait()   # «Reprocesar este» sí es explícito
+            self.assertIn(a, visto)
+
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

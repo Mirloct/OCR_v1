@@ -90,3 +90,11 @@ input.numitem:first-child{text-align:left}
 .filtros legend{font-size:11px;color:var(--muted);padding:0 4px}
 .filtros .chip{margin-right:10px;font-size:13px;cursor:pointer;white-space:nowrap}
 .filtros input[type=search]{padding:5px 8px;min-width:210px}
+
+#cmp{width:min(1100px,96vw);max-height:92vh;border:1px solid var(--line);border-radius:8px;padding:14px}
+.cmpgrid{display:flex;gap:14px;overflow:auto}
+.cmpcol{flex:1 1 0;min-width:300px}
+.cmpimg{width:100%;max-height:60vh;object-fit:contain;border:1px solid var(--line);background:#fafafa}
+.cmptxt{max-height:40vh;overflow:auto;background:#fafafa;padding:6px;font-size:12px;white-space:pre-wrap}
+.cmpcol table th{text-align:left;color:var(--muted);font-weight:500;padding-right:10px}
+td.dif{color:#b3261e;font-weight:600}

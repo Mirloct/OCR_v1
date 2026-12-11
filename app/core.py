@@ -112,8 +112,9 @@ class Core:
             if folder:
                 fname = f"{folder}/{fname}"
             sha = hashlib.sha256(blob or fname.encode()).hexdigest()
-            if self.q("SELECT 1 FROM docs WHERE sha=? AND error IS NULL", (sha,)):
-                added.append({"sha": sha, "name": fname, "duplicate": True})
+            prev = self.q("SELECT name FROM docs WHERE sha=? AND error IS NULL", (sha,))
+            if prev:  # mismo contenido exacto: no se vuelve a guardar; se dice cuál es el que ya estaba
+                added.append({"sha": sha, "name": fname, "duplicate": True, "existing": prev[0][0]})
                 continue
             npages, pages, info = 0, [], None
             if not error:
@@ -168,10 +169,13 @@ class Core:
         return out
 
     # ---------- procesamiento
-    def enqueue(self, shas=None, engine_ids=None, force=False):
+    def enqueue(self, shas=None, engine_ids=None, force=False, include_validated=False):
+        """force = volver a leer aunque ya esté leído. Las facturas ya revisadas NO se tocan en un reproceso
+        general (sus lecturas son la base del aprendizaje); solo se releen si se pide expresamente una (include_validated)."""
         ids = [i for i in (engine_ids or self.registry) if i in self.registry]
         docs = self.q("SELECT sha, kind FROM docs WHERE error IS NULL ORDER BY added")
         wanted = set(shas) if shas else None
+        protegidas = set() if include_validated else {r[0] for r in self.q("SELECT DISTINCT sha FROM validations")}
         todo = self.pending(wanted)
         tasks = []
         # agrupado por motor: cada modelo se carga una vez y recorre todo el lote
@@ -179,6 +183,8 @@ class Core:
         for eid in order:
             for sha, kind in docs:
                 if (wanted and sha not in wanted) or (not force and (sha, eid) not in todo):
+                    continue
+                if force and sha in protegidas:
                     continue
                 compatible = kind in self.registry[eid].kinds
                 # un XML/hoja no pasa por OCR; el resto se decide al cargar las páginas
@@ -417,6 +423,7 @@ class Core:
             if len(group) > 1:
                 for row in group:  # la primera cargada es la original; el resto, copias de la misma factura
                     row["repeated_with"] = [o["name"] for o in group if o is not row]
+                    row["group"] = [o["sha"] for o in group]  # para compararlas lado a lado en pantalla
                     row["is_copy"] = row is not group[0]
         return docs, ranking
 

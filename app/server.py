@@ -162,7 +162,9 @@ def make_handler(core, token):
                     return self.send(200, {"ok": True})
                 if url.path == "/api/process":
                     # siempre todos los motores disponibles: la web no puede elegir un subconjunto
-                    n = core.enqueue(data.get("shas"), None, bool(data.get("force")))
+                    shas = data.get("shas")
+                    n = core.enqueue(shas, None, bool(data.get("force")),
+                                     include_validated=bool(shas) and len(shas) == 1 and bool(data.get("force")))  # solo «Reprocesar este»
                     en_curso = core.progress["total"] - core.progress["done"] - n
                     core.actividad("proceso", ("Procesamiento iniciado: " if en_curso <= 0 else f"Ya había un procesamiento en curso: se puso en cola detrás ({en_curso} tareas por terminar). ")
                                    + f"{n} tareas en cola" if n else "Procesar: no había nada pendiente")

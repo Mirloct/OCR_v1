@@ -59,7 +59,28 @@ function repeated(x) {
   const names = x.repeated_with.join(", ");
   const text = x.is_copy ? `Copia de «${x.repeated_with[0]}»` : `Original · también en: ${names}`;
   return el("span", {title: "Mismo RUC emisor y mismo serie-número en otro archivo. En el Resumen y en los totales solo cuenta la original (la primera que cargaste)."},
-    tag(x.is_copy ? "porrevisar" : "", x.is_copy ? "Copia" : "Original"), el("small", {class: "rep", text}));
+    tag(x.is_copy ? "porrevisar" : "", x.is_copy ? "Copia" : "Original"), el("small", {class: "rep", text}),
+    x.group ? el("button", {class: "btn ghost", type: "button", text: "Ver y comparar", onclick: e => { e.stopPropagation(); comparar(x.group).catch(err => toast(err.message)); }}) : null);
+}
+
+// Las facturas repetidas se ven lado a lado, con su imagen, para confirmar que de verdad son la misma
+const CMP_CAMPOS = [["numero", "Serie-número"], ["ruc_emisor", "RUC emisor"], ["emisor", "Emisor"], ["fecha_emision", "Fecha"], ["moneda", "Moneda"], ["total", "Total"], ["lineas", "Líneas"]];
+async function comparar(shas) {
+  const filas = shas.map(s => state.docs.find(d => d.sha === s)).filter(Boolean);
+  const cols = filas.map(x => {
+    const vista = ["pdf", "image"].includes(x.kind)
+      ? el("img", {class: "cmpimg", alt: "Imagen de " + x.name, src: `/api/page/${x.sha}/1?t=${encodeURIComponent(TOKEN)}`})
+      : el("pre", {class: "cmptxt", text: "Cargando…"});
+    if (vista.tagName === "PRE") api(`page/${x.sha}/1`).then(r => { vista.textContent = r.text || "(sin texto)"; }).catch(() => { vista.textContent = "(sin vista previa)"; });
+    const datos = CMP_CAMPOS.map(([k, n]) => {
+      const distinto = new Set(filas.map(o => String(o[k] ?? ""))).size > 1;
+      return el("tr", {}, el("th", {text: n}), el("td", {class: distinto ? "dif" : "", text: x[k] ?? "—"}));
+    });
+    return el("div", {class: "cmpcol"}, el("h4", {text: (x.is_copy ? "Copia · " : "Original · ") + x.name}), vista, el("table", {}, ...datos),
+      el("button", {class: "btn", type: "button", text: "Abrir en Validar", onclick: () => { $("cmp").close(); open(x.sha); }}));
+  });
+  $("cmpbody").replaceChildren(...cols);
+  $("cmp").showModal();
 }
 
 function renderEngines() {
@@ -181,14 +202,14 @@ async function upload(list, origen = "archivos") {
   const esCarpeta = origen === "carpeta" || carpetas.length > 0;
   const quien = esCarpeta ? (carpetas.length === 1 ? `Carpeta «${carpetas[0]}»` : `Carpetas ${carpetas.slice(0, 3).map(c => "«" + c + "»").join(", ")}${carpetas.length > 3 ? "…" : ""}`)
     : files.length === 1 ? `Archivo «${files[0].name}»` : `${files.length} archivos`;
-  const shas = [];
+  const shas = [], repetidos = [];
   let bad = 0, known = 0;
   for (const [i, f] of files.entries()) {
     enCurso = `Cargando ${quien}: ${i + 1}/${files.length}`; renderActivity().catch(() => {});
     toast(`Cargando ${i + 1}/${files.length}: ${f.name}`);
     try {
       const r = await api("upload?name=" + encodeURIComponent(ruta(f)), f, true);
-      for (const a of r.added) { if (a.error) bad++; else { shas.push(a.sha); if (a.duplicate) known++; } }
+      for (const a of r.added) { if (a.error) bad++; else { shas.push(a.sha); if (a.duplicate) { known++; if (repetidos.length < 5) repetidos.push(`«${a.name}» es igual a «${a.existing}»`); } } }
     } catch (e) { bad++; toast(`${f.name}: ${e.message}`); }
   }
   const nuevos = shas.length - known;
@@ -197,7 +218,7 @@ async function upload(list, origen = "archivos") {
     : files.length === 1 ? `${quien} cargado${known ? " (ya estaba cargado)" : ""}${bad ? " con error" : ""}`
     : `${quien} cargados: ${files.slice(0, 4).map(f => f.name).join(", ")}${files.length > 4 ? "…" : ""} (${detalle})`;
   enCurso = null;
-  await registrar(resumen);
+  await registrar(resumen + (repetidos.length ? `. Archivos idénticos, no se guardan de nuevo: ${repetidos.join("; ")}` : ""));
   if ($("auto").checked && shas.length) await api("process", {shas});
   toast(`${nuevos} nuevos${known ? `, ${known} ya cargados antes (no se repite lo que está al día)` : ""}${bad ? `, ${bad} con error` : ""}`);
   await refresh();
@@ -455,6 +476,7 @@ $("remove").onclick = guard(async () => {
   if (!confirm(`¿Quitar «${doc.name}» de la lista? Su validación y lo aprendido se conservan.`)) return;
   await api("delete", {sha: doc.sha}); doc = null; await refresh(); tab("ingesta");
 });
+$("cmpclose").onclick = () => $("cmp").close();
 $("additem").onclick = () => { if (!doc) return; syncItems(); work.push({cantidad: null, unidad: null, descripcion: "", valor_unitario: null, importe: null}); touched = true; renderItems(); };
 $("purge").onclick = guard(async () => {
   const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};
