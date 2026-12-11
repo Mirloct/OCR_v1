@@ -192,7 +192,16 @@ function renderModels() {
     el("tr", {}, ...cells([NAME[f], (v.tied.length > 1 ? "Empate: " : "") + v.tied.map(label).join(", "), `${v.ok} / ${v.n}`]))));
 }
 
-let sondeo = null;  // un solo ciclo de consulta aunque se encolen varias carpetas seguidas
+let sondeo = null, ultimaCompleta = 0, doneVisto = -1;
+// Mientras se procesa solo se consulta el avance (barato). La tabla completa se rehace como mucho cada 8 s y solo si hubo avance:
+// con muchas facturas, rehacerla cada segundo dejaba la página y el servidor ocupados.
+async function sondear() {
+  const p = await api("progress");
+  $("bar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
+  $("ptext").textContent = `${p.done}/${p.total} · ${p.current}${p.total - p.done > 1 ? " · en cola: " + (p.total - p.done - 1) : ""}`;
+  if (p.done >= p.total || (p.done !== doneVisto && Date.now() - ultimaCompleta > 8000)) return refresh();
+  sondeo = setTimeout(() => sondear().catch(e => toast(e.message)), 1500);
+}  // un solo ciclo de consulta aunque se encolen varias carpetas seguidas
 async function refresh() {
   clearTimeout(sondeo);
   state = await api("state");
@@ -201,7 +210,7 @@ async function refresh() {
   $("progress").hidden = !running;
   $("bar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
   $("ptext").textContent = `${p.done}/${p.total} · ${p.current}${p.total - p.done > 0 ? " · en cola: " + (p.total - p.done - 1) : ""}`;
-  if (running) { busy = true; sondeo = setTimeout(() => refresh().catch(e => toast(e.message)), 1200); }
+  if (running) { busy = true; ultimaCompleta = Date.now(); doneVisto = p.done; sondeo = setTimeout(() => sondear().catch(e => toast(e.message)), 1500); }
   else if (busy) {
     busy = false;
     toast(p.errors ? `Terminado. ${p.errors} lecturas fallaron en algún motor (los demás sí leyeron). Abre la factura en «Validar» para ver cuál y por qué.` : "Procesamiento terminado");

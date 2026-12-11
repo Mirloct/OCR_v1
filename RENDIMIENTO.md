@@ -1,0 +1,15 @@
+# Auditoría de rendimiento (lote grande: 150 PDF)
+
+## Qué se encontró
+| # | Hallazgo | Efecto con 150 facturas | Corrección |
+|---|---|---|---|
+| 1 | La página pedía el estado completo cada 1,2 s y el servidor recalculaba votación, confianza y sugerencias de **todas** las facturas en cada consulta, decodificando el texto de cada motor otra vez | El servidor y la página quedaban ocupados casi todo el tiempo y compitiendo con el OCR | Consulta barata de avance (`/api/progress`); la tabla se rehace como mucho cada 8 s y solo si hubo avance; el cálculo se guarda y se comparte entre consultas (se recalcula al cambiar algo; tus acciones se ven al instante) |
+| 2 | Cada lectura se decodificaba desde JSON en cada consulta | Decenas de MB de JSON por consulta | Caché de lecturas decodificadas (por factura, motor y fecha) |
+| 3 | El procesamiento iba **motor por motor** sobre las 150 facturas | Ninguna factura quedaba completa hasta el final; el PDF se volvía a renderizar una vez por motor (la caché guarda solo 4) | Ahora va **factura por factura** con todos los motores: cada factura queda lista para revisar en cuanto termina y se renderiza una vez. Los modelos de visión pesados siguen agrupados por motor |
+| 4 | Cada guardado en la base de datos esperaba un `fsync` completo | Miles de guardados (150 × motores) | Modo WAL con `synchronous=NORMAL` |
+| 5 | Las lecturas se guardaban dos veces (copia + corrida) y con sangrías (JSON ~3× más grande) | Mucho disco y CPU de serialización | JSON compacto y un enlace en lugar de la segunda copia; PNG de páginas con compresión rápida |
+| 6 | El OCR usaba todos los núcleos al 100 % | El equipo entero se sentía «colgado» | Se deja un núcleo libre (`OMP_NUM_THREADS`, torch) y prioridad de proceso baja; `hilos_ocr` en `config.json` lo ajusta |
+
+## Lo que NO se tocó (y por qué)
+- Siguen activos **todos** los motores; no se omite ninguno. El tiempo restante es OCR puro (≈ varios segundos por motor y página en CPU, EasyOCR el más lento), así que 150 facturas siguen tomando decenas de minutos; la diferencia es que la página responde, el avance se ve y las facturas se pueden revisar según terminan.
+- Idea no implementada por tu regla de «todos los modelos siempre activos»: omitir los motores de imagen en PDF con texto digital completo (la mayor aceleración posible).

@@ -882,6 +882,29 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(ok[0]["sin_probar"], True)                          # sin facturas aquí: entra, marcada
             self.assertEqual(core.diag.import_rules([{"campo": "total", "patron": "MONTO\\s*FINAL"}], [])[2], 1)   # repetida
 
+    def test_performance_caches_and_doc_major_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            ss = make_samples.build()
+            a = core.add(ss[0][0], ss[0][1])[0]["sha"]
+            b = core.add(ss[1][0], ss[1][1])[0]["sha"]
+            orden = []
+            core.run_one = lambda sha, kind, eid: (orden.append(sha), core._mark(sha, eid))
+            core.enqueue([a, b]); core.wait()
+            self.assertGreaterEqual(len(orden), 4)
+            primero = orden.index(b)
+            self.assertTrue(all(x == a for x in orden[:primero]) and all(x == b for x in orden[primero:]))   # factura por factura
+            # lecturas decodificadas una vez; la copia que se entrega no daña la guardada
+            core.q("INSERT OR REPLACE INTO results VALUES(?,?,?,?,NULL)", (a, "ppocr_v6", 1.0, json.dumps({"fields": {"total": "1.00"}, "seconds": 1, "items": [], "cuotas": [], "issues": [], "evidence": {}, "text": "", "notes": []})))
+            r1 = core.results_for(a)[0]["ppocr_v6"]
+            r1["fields"] = "dañado"
+            self.assertEqual(core.results_for(a)[0]["ppocr_v6"]["seconds"], 1)
+            # la tabla se recalcula solo si algo cambió
+            s1 = core.summary_cached()
+            self.assertIs(core.summary_cached(), s1)
+            core.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)", (a, 1.0, "t", json.dumps({"truth": {}})))
+            self.assertIsNot(core.summary_cached(), s1)                  # una acción de la persona se ve al instante
+
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

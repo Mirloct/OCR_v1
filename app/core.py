@@ -27,6 +27,11 @@ class Core:
         self.dir = Path(data_dir)
         (self.dir / "files").mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.dir / "facturas.db", check_same_thread=False)
+        try:  # menos esperas por escritura en disco: cada guardado ya no obliga a un fsync completo
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.DatabaseError:
+            pass
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
         self.config = config or {}
@@ -40,6 +45,10 @@ class Core:
         self.progress = {"total": 0, "done": 0, "current": "", "errors": 0}
         self.cancel = threading.Event()
         self.page_cache = OrderedDict()
+        self.rev_user = self.rev_work = 0  # cambios hechos por la persona / por el procesamiento (para no recalcular de más)
+        self._sum = None
+        self._sum_lock = threading.Lock()
+        self._rcache = OrderedDict()  # lecturas ya decodificadas: (sha, motor, ts) → resultado
         self.respaldo_dir = None  # carpeta FUERA del proyecto donde se guarda el aprendizaje; la fija el servidor
         self._backfill_copies()
         threading.Thread(target=self._worker, daemon=True).start()
@@ -50,6 +59,12 @@ class Core:
             cur = self.db.execute(sql, args)
             rows = cur.fetchall()
             self.db.commit()
+            head = sql.lstrip()[:60].upper()
+            if head.startswith(("INSERT", "UPDATE", "DELETE")):
+                if re.search(r"\b(RESULTS|MARKS)\b", head):
+                    self.rev_work += 1
+                else:
+                    self.rev_user += 1
             return rows
 
     def meta(self):
@@ -182,16 +197,26 @@ class Core:
         tasks = []
         # agrupado por motor: cada modelo se carga una vez y recorre todo el lote
         order = sorted(ids, key=lambda i: self.registry[i].heavy)
+
+        def add_task(sha, kind, eid):
+            if (wanted and sha not in wanted) or (not force and (sha, eid) not in todo):
+                return
+            if force and sha in protegidas:
+                return
+            compatible = kind in self.registry[eid].kinds
+            # un XML/hoja no pasa por OCR; el resto se decide al cargar las páginas
+            if compatible and self.avail[eid][0] and (sha, eid) not in self.queued:
+                tasks.append((sha, kind, eid))
+        # motores ligeros: factura por factura (se renderiza una vez y cada factura queda COMPLETA y lista para revisar
+        # enseguida); los pesados (modelos de visión) siguen agrupados por motor para cargar cada modelo una sola vez
+        ligeros = [i for i in order if not self.registry[i].heavy]
+        for sha, kind in docs:
+            for eid in ligeros:
+                add_task(sha, kind, eid)
         for eid in order:
-            for sha, kind in docs:
-                if (wanted and sha not in wanted) or (not force and (sha, eid) not in todo):
-                    continue
-                if force and sha in protegidas:
-                    continue
-                compatible = kind in self.registry[eid].kinds
-                # un XML/hoja no pasa por OCR; el resto se decide al cargar las páginas
-                if compatible and self.avail[eid][0] and (sha, eid) not in self.queued:
-                    tasks.append((sha, kind, eid))
+            if self.registry[eid].heavy:
+                for sha, kind in docs:
+                    add_task(sha, kind, eid)
         with self.lock:
             if self.progress["done"] >= self.progress["total"]:
                 self.progress.update(total=0, done=0, errors=0)
@@ -327,12 +352,28 @@ class Core:
 
     # ---------- lectura
     def results_for(self, sha):
+        """({motor: resultado}, {motor: error}). Los resultados ya decodificados se guardan en memoria: decodificar
+        el texto de cada motor de cada factura en cada consulta era lo que más tardaba con muchas facturas."""
         ok, errors = {}, {}
-        for eid, data, error in self.q("SELECT engine, data, error FROM results WHERE sha=?", (sha,)):
-            if data:
-                ok[eid] = json.loads(data)
-            else:
+        for eid, ts, error in self.q("SELECT engine, ts, error FROM results WHERE sha=?", (sha,)):
+            if error is not None or ts is None:
                 errors[eid] = error
+                continue
+            key = (sha, eid, ts)
+            with self.lock:
+                hit = self._rcache.get(key)
+                if hit is not None:
+                    self._rcache.move_to_end(key)
+            if hit is None:
+                row = self.q("SELECT data FROM results WHERE sha=? AND engine=?", (sha, eid))
+                if not row or not row[0][0]:
+                    continue
+                hit = json.loads(row[0][0])
+                with self.lock:
+                    self._rcache[key] = hit
+                    while len(self._rcache) > 4000:
+                        self._rcache.popitem(last=False)
+            ok[eid] = dict(hit)  # copia superficial: quien la recibe no daña la guardada
         return ok, errors
 
     def learned_corrections(self):
@@ -465,6 +506,27 @@ class Core:
                         v["alternatives"].insert(0, {"value": v["value"], "engines": v["support"]})
                     v.update(value=truth[k], support=[], level="memoria", score=1.0)
             return
+
+    def summary_cached(self):
+        """summary() solo cuando algo cambió. Mientras se procesa, los resultados nuevos se reflejan como máximo
+        cada 5 s (la persona ve sus propias acciones al instante); varias consultas a la vez comparten el cálculo."""
+        key = (self.rev_user, self.rev_work, self.diag.rules().get("version"), tuple(sorted(self.versions().items())))
+        running = self.progress["done"] < self.progress["total"]
+
+        def fresh(c):
+            if not c:
+                return False
+            if c[0] == key:
+                return True
+            return running and c[0][0] == key[0] and c[0][2:] == key[2:] and time.monotonic() - c[2] < 5
+        if fresh(self._sum):
+            return self._sum[1]
+        with self._sum_lock:
+            if fresh(self._sum):
+                return self._sum[1]
+            val = self.summary()
+            self._sum = (key, val, time.monotonic())
+            return val
 
     def summary(self):
         stats, ranking = self.ranking()

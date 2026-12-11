@@ -20,6 +20,17 @@ from .ingest import decode_text
 VISUAL = {"pdf", "image"}
 
 
+def limit_threads():
+    """Deja libre un núcleo para el resto del equipo (y para esta misma página) mientras se hace OCR."""
+    n = os.environ.get("OMP_NUM_THREADS")
+    if n and n.isdigit():
+        try:
+            import torch
+            torch.set_num_threads(int(n))
+        except Exception:
+            pass
+
+
 def result(fields, ev=None, items=None, cuotas=None, text="", notes=None):
     return {"fields": fields, "evidence": ev or {}, "items": items or [], "cuotas": cuotas or [],
             "text": text[:60000], "notes": notes or []}
@@ -202,6 +213,7 @@ class EasyOcrEngine(OcrEngine):
         with cls._lock:
             if cls._model is None:
                 import easyocr
+                limit_threads()
                 cls._model = easyocr.Reader(["es", "en"], gpu=False, verbose=False)
         return cls._model
 
@@ -260,6 +272,7 @@ class DoctrEngine(OcrEngine):
         with cls._lock:
             if cls._model is None:
                 from onnxtr.models import ocr_predictor
+                limit_threads()
                 cls._model = ocr_predictor(det_arch="fast_base", reco_arch="crnn_vgg16_bn")
         return cls._model
 

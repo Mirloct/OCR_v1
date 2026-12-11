@@ -2,6 +2,7 @@
 import argparse
 import io
 import json
+import os
 import secrets
 import sys
 import threading
@@ -91,8 +92,10 @@ def make_handler(core, token):
             if path in STATIC:
                 name, ctype = STATIC[path]
                 return self.send(200, (ROOT / "web" / name).read_bytes(), ctype)
+            if path == "/api/progress":  # consulta barata para la barra de avance (sin recalcular la tabla)
+                return self.send(200, {**core.progress, "rev": core.rev_user + core.rev_work})
             if path == "/api/state":
-                docs, ranking = core.summary()
+                docs, ranking = core.summary_cached()
                 return self.send(200, {
                     "docs": docs, "ranking": ranking, "progress": core.progress, "notes": core.notes,
                     "fields": FIELDS, "critical": CRITICAL, "aprendizaje": core.learning_summary(),
@@ -233,6 +236,24 @@ def make_handler(core, token):
     return Handler
 
 
+def preparar_rendimiento(config):
+    """El OCR usa todos los núcleos: se le deja uno libre y se baja la prioridad del proceso para que el equipo
+    (y el navegador) sigan respondiendo durante un lote grande. «hilos_ocr» en config.json lo cambia."""
+    n = os.cpu_count() or 2
+    hilos = int(config.get("hilos_ocr") or (n - 1 if n > 2 else n))
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(var, str(max(1, hilos)))
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            os.nice(5)
+    except Exception:
+        pass
+
+
 def load_config():
     path = ROOT / "config.json"
     return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
@@ -257,6 +278,7 @@ def main(argv=None):
     ap.add_argument("--salida", help="Archivo de salida (por defecto outputs/procesamiento_<fecha>.xlsx)")
     args = ap.parse_args(argv)
     config = load_config()
+    preparar_rendimiento(config)
     core = Core(args.data, config)
     # el aprendizaje se respalda FUERA de la carpeta del proyecto: se puede actualizar o borrar el proyecto sin perderlo
     core.respaldo_dir = Path(config.get("carpeta_conocimiento") or Path.home() / "ocr_facturas_conocimiento")

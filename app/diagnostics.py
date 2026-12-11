@@ -9,6 +9,7 @@ data/reglas_aprendidas.json  etiquetas aprendidas (reversibles)
 import io
 import json
 import logging
+import os
 import platform
 import re
 import shutil
@@ -48,10 +49,11 @@ def _read_json(path, default):
         return default
 
 
-def _write_json(path, obj):
+def _write_json(path, obj, compact=False):
+    """compact=True para archivos grandes que solo lee el programa (lecturas con miles de segmentos): sin sangrías."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, **({"separators": (",", ":")} if compact else {"indent": 1})), encoding="utf-8")
     tmp.replace(path)  # nunca se lee un archivo a medio escribir
 
 
@@ -138,15 +140,22 @@ class Diagnostics:
         info = []
         for n, page in enumerate(pages, 1):
             if page.get("image") is not None:
-                page["image"].save(folder / f"pagina_{n}.png")
+                page["image"].save(folder / f"pagina_{n}.png", compress_level=1)  # rápido; el tamaño en disco importa menos
                 info.append(quality(page["image"]))
         _write_json(folder / "info.json", {"nombre": name, "calidad": info})
 
     def save_reading(self, sha, engine, result, error=None):
         record = {"motor": engine, "resultado": result, "error": error, "corrida": self.run_id}
-        _write_json(self.dir / "copias" / sha / f"lectura_{engine}.json", record)
+        main = self.dir / "copias" / sha / f"lectura_{engine}.json"
+        _write_json(main, record, compact=True)
         if self.run_id:
-            _write_json(self.dir / "runs" / self.run_id / f"{sha[:16]}_{engine}.json", record)
+            copy = self.dir / "runs" / self.run_id / f"{sha[:16]}_{engine}.json"
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            try:  # la copia de la corrida es el mismo contenido: un enlace en vez de escribirlo otra vez
+                copy.unlink(missing_ok=True)
+                os.link(main, copy)
+            except OSError:
+                _write_json(copy, record, compact=True)
 
     def reading(self, sha, engine):
         return _read_json(self.dir / "copias" / sha / f"lectura_{engine}.json", None)
