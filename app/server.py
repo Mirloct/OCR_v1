@@ -182,8 +182,9 @@ def make_handler(core, token):
                     n = core.enqueue(shas, None, bool(data.get("force")),
                                      include_validated=bool(data.get("incluir_revisadas")) and bool(data.get("force")))  # solo «Reprocesar este»
                     en_curso = core.progress["total"] - core.progress["done"] - n
-                    core.actividad("proceso", ("Procesamiento iniciado: " if en_curso <= 0 else f"Ya había un procesamiento en curso: se puso en cola detrás ({en_curso} tareas por terminar). ")
-                                   + f"{n} tareas en cola" if n else "Procesar: no había nada pendiente")
+                    if not data.get("lote"):  # los lotes que la página manda mientras aún carga no llenan el registro de avisos
+                        core.actividad("proceso", ("Procesamiento iniciado: " if en_curso <= 0 else f"Ya había un procesamiento en curso: se puso en cola detrás ({en_curso} tareas por terminar). ")
+                                       + f"{n} tareas en cola" if n else "Procesar: no había nada pendiente")
                     return self.send(200, {"queued": n})
                 if url.path == "/api/cancel":
                     core.cancel.set()

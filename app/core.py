@@ -53,6 +53,9 @@ class Core:
         self.page_cache = OrderedDict()
         self.rev_user = self.rev_work = 0  # cambios hechos por la persona / por el procesamiento (para no recalcular de más)
         self._sum = None
+        self._touch, self._touch_all = set(), True   # documentos cambiados desde el último resumen (y si hay que rehacerlo todo)
+        self._rows = {}                               # sha → fila de resumen ya calculada
+        self._full = {"t": 0.0, "validadas": 0, "key": None, "ranking": None, "stats": None}
         self._sum_lock = threading.Lock()
         self._rcache = OrderedDict()  # lecturas ya decodificadas: (sha, motor, ts) → resultado
         self.respaldo_dir = None  # carpeta FUERA del proyecto donde se guarda el aprendizaje; la fija el servidor
@@ -67,6 +70,11 @@ class Core:
             self.db.commit()
             head = sql.lstrip()[:60].upper()
             if head.startswith(("INSERT", "UPDATE", "DELETE")):
+                if re.search(r"\b(RESULTS|MARKS|VALIDATIONS|DOCS)\b", head):  # qué documento cambió: el resumen solo recalcula ese
+                    if args and isinstance(args[0], str):
+                        self._touch.add(args[0])
+                    else:
+                        self._touch_all = True
                 if re.search(r"\b(RESULTS|MARKS)\b", head):
                     self.rev_work += 1
                 else:
@@ -519,8 +527,8 @@ class Core:
             stats = self.ranking()[0]
         res, errors = self.results_for(sha)
         voted = ensemble.vote(res, self.meta(), stats) if res else {}
-        if voted and not self.validation(sha):
-            self._apply_issuer_memory(voted)
+        if voted and not self.validation(sha) and self.config.get("memoria_por_ruc", False):
+            self._apply_issuer_memory(voted)  # apagado por defecto: lo leído de ESTA factura no se reemplaza por lo de otra del mismo RUC
         best_items = max(res.items(), key=lambda kv: (
             self.registry.get(kv[0]) is not None and kv[0] == "xml_ubl", kv[0] != "doctr",
             len(kv[1]["items"]), self.registry[kv[0]].prior if kv[0] in self.registry else 0),
@@ -560,7 +568,8 @@ class Core:
             return {}
 
     def _apply_issuer_memory(self, voted):
-        """Emisor ya validado antes (mismo RUC): propone su nombre y dirección confirmados."""
+        """(Opcional, `memoria_por_ruc: true`) Emisor ya validado antes con el mismo RUC: pone su nombre y dirección confirmados
+        en lugar de lo leído. Apagado por defecto porque oculta lo que de verdad dice la factura nueva."""
         ruc = voted["ruc_emisor"]["value"]
         if not ruc or not extract.valid_ruc(ruc) or voted["ruc_emisor"]["level"] == "conflicto":
             return
@@ -578,54 +587,58 @@ class Core:
             return
 
     def summary_cached(self):
-        """summary() solo cuando algo cambió. Mientras se procesa, los resultados nuevos se reflejan como máximo
-        cada 5 s (la persona ve sus propias acciones al instante); varias consultas a la vez comparten el cálculo."""
+        """summary() solo cuando algo cambió. El cálculo es incremental (solo se rehacen los documentos tocados), así que
+        lo que haces tú o termina el procesamiento se refleja de inmediato; varias consultas a la vez comparten el cálculo."""
         key = (self.rev_user, self.rev_work, self.diag.rules().get("version"), tuple(sorted(self.versions().items())))
-        running = self.progress["done"] < self.progress["total"]
-
-        def fresh(c):
-            if not c:
-                return False
-            if c[0] == key:
-                return True
-            return running and c[0][0] == key[0] and c[0][2:] == key[2:] and time.monotonic() - c[2] < 5
-        if fresh(self._sum):
+        if self._sum and self._sum[0] == key:
             return self._sum[1]
         with self._sum_lock:
-            if fresh(self._sum):
+            if self._sum and self._sum[0] == key:
                 return self._sum[1]
             val = self.summary()
             self._sum = (key, val, time.monotonic())
             return val
 
+    # El peso de cada motor depende de TODAS las revisiones; con muchas facturas, una sola revisión de más lo mueve un
+    # pelo. Se rehace todo cada ciertas revisiones o cada minuto; entre medias solo se recalcula la factura tocada.
+    MIN_INCREMENTAL = 150   # con menos facturas, rehacer todo es barato y siempre exacto
+
+    def _necesita_total(self, key, validadas, n_docs):
+        f = self._full
+        if self._touch_all or f["key"] != key or f["ranking"] is None or n_docs <= self.MIN_INCREMENTAL:
+            return True
+        return validadas - f["validadas"] >= max(10, validadas // 20) or (self._touch and time.monotonic() - f["t"] > 60)
+
     def summary(self):
-        stats, ranking = self.ranking()
-        docs, keys = [], {}
+        key = (self.diag.rules().get("version"), tuple(sorted(self.versions().items())))
+        validadas = self.q("SELECT COUNT(DISTINCT sha) FROM validations")[0][0]
+        shas = [r[0] for r in self.q("SELECT sha FROM docs ORDER BY added")]
+        total = self._necesita_total(key, validadas, len(shas))
+        if total:
+            stats, ranking = self.ranking()
+            self._full.update(t=time.monotonic(), validadas=validadas, key=key, ranking=ranking, stats=stats)
+            self._rows = {}
+        else:
+            stats, ranking = self._full["stats"], self._full["ranking"]
+        with self.lock:
+            touched, self._touch, self._touch_all = self._touch, set(), False
         todo = {}
         for (sha, _), why in self.pending().items():
             todo.setdefault(sha, set()).add(why)
-        for (sha,) in self.q("SELECT sha FROM docs ORDER BY added"):
-            d = self.document(sha, stats)
-            val = d["validation"]
-            fields = val["truth"] if val else {k: v["value"] for k, v in d["ensemble"].items()}
-            conflicts = sum(v["level"] in ("conflicto", "no_cuadra") for v in d["ensemble"].values())
-            status = ("error" if d["error"] else "validado" if val else "pendiente" if d["results"]
-                      else "fallido" if d["errors"] else "sin_procesar")
-            why = todo.get(sha, set())
-            mapping = ("—" if d["error"] else "sin procesar" if not d["results"] and not d["errors"]
-                       else "desactualizado" if "desactualizado" in why else "faltan motores" if "nuevo" in why
-                       else "reintentar" if why else "al día")
-            cg = (d["confidence"] or {}).get("global") or {}
-            row = {"confianza": cg.get("p"), "nivel_conf": cg.get("nivel"), "conf_debiles": cg.get("campos_a_revisar") or [],
-                   "conf_motivos": cg.get("motivos") or [], "conf_texto": cg.get("explicacion") or "",
-                   "sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
-                   "conflicts": 0 if val else conflicts, "issues": len(d["issues"]),
-                   "engines": len(d["results"]), "failed": len(d["errors"]), "suggestions": len(d["suggestions"]),
-                   "descripcion": extract.glosa_text(d["items"]), "lineas": len(d["items"]),
-                   **{k: fields.get(k) for k in ("numero", "ruc_emisor", "emisor", "fecha_emision", "moneda", "total")}}
+        base, keys = [], {}
+        for sha in shas:
+            why = frozenset(todo.get(sha, ()))
+            hit = self._rows.get(sha)
+            if hit is None or sha in touched or hit[0] != why:
+                hit = (why, self._fila(sha, stats, why))
+                self._rows[sha] = hit
+            base.append(hit[1])
+        for sha in set(self._rows) - set(shas):
+            del self._rows[sha]
+        docs = [dict(r) for r in base]
+        for row in docs:
             if row["ruc_emisor"] and row["numero"]:
                 keys.setdefault((row["ruc_emisor"], row["numero"]), []).append(row)
-            docs.append(row)
         for group in keys.values():
             if len(group) > 1:
                 for row in group:  # la primera cargada es la original; el resto, copias de la misma factura
@@ -633,6 +646,25 @@ class Core:
                     row["group"] = [o["sha"] for o in group]  # para compararlas lado a lado en pantalla
                     row["is_copy"] = row is not group[0]
         return docs, ranking
+
+    def _fila(self, sha, stats, why):
+        d = self.document(sha, stats)
+        val = d["validation"]
+        fields = val["truth"] if val else {k: v["value"] for k, v in d["ensemble"].items()}
+        conflicts = sum(v["level"] in ("conflicto", "no_cuadra") for v in d["ensemble"].values())
+        status = ("error" if d["error"] else "validado" if val else "pendiente" if d["results"]
+                  else "fallido" if d["errors"] else "sin_procesar")
+        mapping = ("—" if d["error"] else "sin procesar" if not d["results"] and not d["errors"]
+                   else "desactualizado" if "desactualizado" in why else "faltan motores" if "nuevo" in why
+                   else "reintentar" if why else "al día")
+        cg = (d["confidence"] or {}).get("global") or {}
+        return {"confianza": cg.get("p"), "nivel_conf": cg.get("nivel"), "conf_debiles": cg.get("campos_a_revisar") or [],
+                "conf_motivos": cg.get("motivos") or [], "conf_texto": cg.get("explicacion") or "",
+                "sha": sha, "mapping": mapping, "name": d["name"], "kind": d["kind"], "error": d["error"], "status": status,
+                "conflicts": 0 if val else conflicts, "issues": len(d["issues"]),
+                "engines": len(d["results"]), "failed": len(d["errors"]), "suggestions": len(d["suggestions"]),
+                "descripcion": extract.glosa_text(d["items"]), "lineas": len(d["items"]),
+                **{k: fields.get(k) for k in ("numero", "ruc_emisor", "emisor", "fecha_emision", "moneda", "total")}}
 
     def calibration(self):
         """¿Los niveles de confianza se cumplen? Compara, en facturas ya revisadas, el nivel que daba el OCR

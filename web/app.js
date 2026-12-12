@@ -103,6 +103,7 @@ const GRUPOS = [
     x => [x.conflicts && "conflicto", x.is_copy && "copia", (x.issues || x.failed) && "alertas", x.suggestions && "palabras"].filter(Boolean)],
   ["Tipo", null, x => x.kind],
 ];
+let verFilas = 100;  // la tabla muestra de a 100 filas: con 1000 facturas, dibujar todo bloqueaba la página
 const seleccion = new Set();  // facturas marcadas con la casilla para reprocesar
 const filtros = new Map(GRUPOS.map(g => [g[0], new Set()]));
 let textoFiltro = "";
@@ -115,15 +116,15 @@ function renderFiltros(d) {
     const opciones = ops || [...new Set(d.map(val).filter(Boolean))].sort().map(k => [k, k]);
     for (const k of [...filtros.get(n)]) if (!opciones.some(o => o[0] === k)) filtros.get(n).delete(k);
     return el("fieldset", {}, el("legend", {text: n, ...(n === "Confianza" ? {title: CONFHELP} : {})}), ...opciones.map(([k, t]) => el("label", {class: "chip"},
-      el("input", {type: "checkbox", checked: filtros.get(n).has(k), onchange: e => { e.target.checked ? filtros.get(n).add(k) : filtros.get(n).delete(k); renderDocs(); }}), " " + t)));
+      el("input", {type: "checkbox", checked: filtros.get(n).has(k), onchange: e => { e.target.checked ? filtros.get(n).add(k) : filtros.get(n).delete(k); verFilas = 100; renderDocs(); }}), " " + t)));
   });
   const activo = textoFiltro || [...filtros.values()].some(s => s.size);
   const caja = $("filtros").querySelector("input[type=search]");
   const busca = caja || el("input", {type: "search", placeholder: "Buscar por nombre de archivo…", "aria-label": "Buscar archivo",
-    oninput: e => { textoFiltro = e.target.value.trim().toLowerCase(); renderDocs(); }});
+    oninput: e => { textoFiltro = e.target.value.trim().toLowerCase(); verFilas = 100; renderDocs(); }});
   const enfocado = document.activeElement === busca;
   $("filtros").replaceChildren(busca, ...grupos, el("button", {class: "btn ghost", type: "button", hidden: !activo, text: "Quitar filtros", onclick: () => {
-    filtros.forEach(s => s.clear()); textoFiltro = ""; busca.value = ""; renderDocs(); }}),
+    filtros.forEach(s => s.clear()); textoFiltro = ""; busca.value = ""; verFilas = 100; renderDocs(); }}),
     el("span", {class: "muted", text: activo ? `${d.filter(pasaFiltros).length} de ${d.length} archivos` : ""}));
   if (enfocado) busca.focus();
 }
@@ -143,6 +144,17 @@ function renderConocimiento() {
     (r ? ` Respaldo guardado (${r.creado}): ${r.validaciones} revisiones, ${r.reglas} reglas, ${r.plantillas} plantillas en «${c.carpeta}».` : ` Aún sin respaldo en «${c.carpeta || "—"}».`);
   $("pkgback").hidden = !(r && (r.validaciones > l.validaciones || r.reglas > l.reglas));
 }
+// Actualiza solo lo que cambia al marcar casillas (contador, filas, casilla general): sin rehacer toda la tabla
+function marcar() {
+  const d = state.docs, n = seleccion.size, rev = d.filter(x => seleccion.has(x.sha) && x.status === "validado").length;
+  $("reproc").textContent = `Reprocesar seleccionados (${n})`; $("reproc").disabled = !n;
+  $("selinfo").textContent = n ? (rev ? `${rev} ya revisada(s) no se tocarán` : "") : "";
+  for (const tr of $("docs").querySelectorAll("tbody tr[data-sha]")) {
+    const on = seleccion.has(tr.dataset.sha);
+    tr.classList.toggle("sel", on); const c = tr.querySelector("input[type=checkbox]"); if (c) c.checked = on;
+  }
+  const t = $("selall"); if (t) { const sh = d.filter(pasaFiltros); t.checked = sh.length > 0 && sh.every(x => seleccion.has(x.sha)); }
+}
 function renderDocs() {
   const d = state.docs;
   const kpi = (v, t) => el("div", {class: "kpi"}, el("b", {text: v}), el("span", {class: "muted", text: t}));
@@ -158,23 +170,25 @@ function renderDocs() {
   renderFiltros(d);
   const shown = d.filter(pasaFiltros);
   for (const k of [...seleccion]) if (!d.some(x => x.sha === k)) seleccion.delete(k);
-  const todos = el("input", {type: "checkbox", title: "Seleccionar / quitar todos los que se ven", "aria-label": "Seleccionar todos",
-    onchange: e => { shown.forEach(x => e.target.checked ? seleccion.add(x.sha) : seleccion.delete(x.sha)); renderDocs(); }});
-  todos.checked = shown.length > 0 && shown.every(x => seleccion.has(x.sha));
-  const n = seleccion.size, rev = d.filter(x => seleccion.has(x.sha) && x.status === "validado").length;
-  $("reproc").textContent = `Reprocesar seleccionados (${n})`; $("reproc").disabled = !n;
-  $("selinfo").textContent = n ? (rev ? `${rev} ya revisada(s) no se tocarán` : "") : "";
+  const todos = el("input", {type: "checkbox", title: "Seleccionar / quitar todos los que cumplen el filtro (no solo los visibles)", "aria-label": "Seleccionar todos",
+    onchange: e => { shown.forEach(x => e.target.checked ? seleccion.add(x.sha) : seleccion.delete(x.sha)); marcar(); }});
+  todos.id = "selall";
+  marcar();
   table($("docs"), [todos, "Archivo", "Tipo", "Revisión", "Confianza", "Campos a revisar", "Copia de otra factura", "Lectura", "Serie-número", "RUC emisor", "Emisor", "Fecha", "Moneda", "Total", "Líneas", "Descripción (por línea)", "Alertas"],
-    shown.map(x => el("tr", {class: "click" + (seleccion.has(x.sha) ? " sel" : ""), onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
+    [...shown.slice(0, verFilas).map(x => el("tr", {class: "click" + (seleccion.has(x.sha) ? " sel" : ""), "data-sha": x.sha, onclick: () => x.error ? toast(x.error) : open(x.sha)}, ...cells([
       el("input", {type: "checkbox", "aria-label": "Seleccionar " + x.name, ...(seleccion.has(x.sha) ? {checked: true} : {}),
-        onclick: e => e.stopPropagation(), onchange: e => { e.target.checked ? seleccion.add(x.sha) : seleccion.delete(x.sha); renderDocs(); }}),
+        onclick: e => e.stopPropagation(), onchange: e => { e.target.checked ? seleccion.add(x.sha) : seleccion.delete(x.sha); marcar(); }}),
       x.name, x.kind, tag(STATUS[x.status][0], STATUS[x.status][1], STATUS[x.status][2]),
       x.nivel_conf ? conf({nivel: x.nivel_conf, p: x.confianza, motivos: x.conf_motivos, explicacion: x.conf_texto}) : "—",
       x.status === "validado" ? "—" : (x.conf_debiles || []).map(f => NAME[f]).join(", ") || "—", repeated(x),
       x.mapping, x.numero, x.ruc_emisor, x.emisor, x.fecha_emision, x.moneda, x.total, x.lineas,
       el("div", {class: "glosa", text: x.descripcion || "—", title: x.descripcion || ""}),
       x.error || [x.conflicts ? "conflictos: " + x.conflicts : "", x.issues ? "observaciones: " + x.issues : "", x.suggestions ? "palabras por revisar: " + x.suggestions : "",
-        x.failed ? "motores con fallo: " + x.failed : ""].filter(Boolean).join(" · ") || "—"]))));
+        x.failed ? "motores con fallo: " + x.failed : ""].filter(Boolean).join(" · ") || "—"]))),
+      ...(shown.length > verFilas ? [el("tr", {}, el("td", {colspan: 17},
+        el("span", {class: "muted", text: `Mostrando ${verFilas} de ${shown.length}  `}),
+        el("button", {class: "btn ghost", type: "button", text: "Mostrar 100 más", onclick: () => { verFilas += 100; renderDocs(); }}), " ",
+        el("button", {class: "btn ghost", type: "button", text: `Mostrar todas (${shown.length})`, onclick: () => { verFilas = Infinity; renderDocs(); }})))] : [])]);
   const sel = $("pick");
   sel.replaceChildren(...colaRevision().map(x => el("option", {value: x.sha,
     text: `${x.status === "validado" ? "✓ " : x.confianza != null ? Math.round(100 * x.confianza) + "% · " : ""}${x.name}`})));
@@ -252,10 +266,14 @@ async function upload(list, origen = "archivos") {
   const quien = esCarpeta ? (carpetas.length === 1 ? `Carpeta «${carpetas[0]}»` : `Carpetas ${carpetas.slice(0, 3).map(c => "«" + c + "»").join(", ")}${carpetas.length > 3 ? "…" : ""}`)
     : files.length === 1 ? `Archivo «${files[0].name}»` : `${files.length} archivos`;
   const shas = [], repetidos = [];
-  let bad = 0, known = 0;
+  let bad = 0, known = 0, enviadas = 0, ultimoPanel = 0;
+  const auto = $("auto").checked;
   for (const [i, f] of files.entries()) {
-    enCurso = `Cargando ${quien}: ${i + 1}/${files.length}`; renderActivity().catch(() => {});
+    enCurso = `Cargando ${quien}: ${i + 1}/${files.length}`;
+    if (Date.now() - ultimoPanel > 700) { ultimoPanel = Date.now(); renderActivity().catch(() => {}); }  // el panel no se pide en cada archivo
     toast(`Cargando ${i + 1}/${files.length}: ${f.name}`);
+    // el OCR arranca mientras se sigue cargando: no espera a que termine una carpeta de cientos de archivos
+    if (auto && shas.length - enviadas >= 25) { const lote = shas.slice(enviadas); enviadas = shas.length; api("process", {shas: lote, lote: true}).catch(() => {}); }
     try {
       const r = await api("upload?name=" + encodeURIComponent(ruta(f)), f, true);
       for (const a of r.added) { if (a.error) bad++; else { shas.push(a.sha); if (a.duplicate) { known++; if (repetidos.length < 5) repetidos.push(`«${a.name}» es igual a «${a.existing}»`); } } }
@@ -268,7 +286,7 @@ async function upload(list, origen = "archivos") {
     : `${quien} cargados: ${files.slice(0, 4).map(f => f.name).join(", ")}${files.length > 4 ? "…" : ""} (${detalle})`;
   enCurso = null;
   await registrar(resumen + (repetidos.length ? `. Archivos idénticos, no se guardan de nuevo: ${repetidos.join("; ")}` : ""));
-  if ($("auto").checked && shas.length) await api("process", {shas});
+  if (auto && shas.length > enviadas) await api("process", {shas: shas.slice(enviadas)});
   toast(`${nuevos} nuevos${known ? `, ${known} ya cargados antes (no se repite lo que está al día)` : ""}${bad ? `, ${bad} con error` : ""}`);
   await refresh();
 }

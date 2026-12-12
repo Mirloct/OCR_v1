@@ -956,7 +956,7 @@ class EndToEnd(unittest.TestCase):
         import re
         web = Path(__file__).resolve().parent.parent / "web"
         html, js = (web / "index.html").read_text(encoding="utf-8"), (web / "app.js").read_text(encoding="utf-8")
-        ids = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', js)) - {"kpieta"}      # kpieta se crea al dibujar los KPI
+        ids = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', js)) - {"kpieta", "selall"}      # se crean al dibujar los KPI y la tabla
         faltan = ids - set(re.findall(r'id="([^"]+)"', html))
         self.assertEqual(faltan, set(), "app.js usa elementos que no existen en index.html")
         i = html.index('<script src="/app.js">')
@@ -1001,6 +1001,58 @@ class EndToEnd(unittest.TestCase):
             self.assertTrue(json.loads(urllib.request.urlopen(r).read())["ok"])
             self.assertTrue(any("La página tuvo un error" in a["texto"] for a in core.actividad_lista()))
             srv.shutdown()
+
+    def test_issuer_memory_is_off_by_default(self):
+        """Lo leído de una factura no se reemplaza por lo validado en otra del mismo RUC (salvo que se active a propósito)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            voted = {"ruc_emisor": {"value": "20100070970", "level": "consenso"},
+                     "emisor": {"value": "LEIDO DE ESTA FACTURA", "level": "consenso", "support": ["a"], "alternatives": []},
+                     "direccion_emisor": {"value": None, "level": "sin_dato", "support": [], "alternatives": []}}
+            core.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
+                   ("otra", time.time(), "x", json.dumps({"truth": {"ruc_emisor": "20100070970", "emisor": "NOMBRE DE OTRA FACTURA"}})))
+            ya = lambda: voted["emisor"]["value"]
+            core.config.pop("memoria_por_ruc", None)
+            if core.config.get("memoria_por_ruc", False):
+                core._apply_issuer_memory(voted)
+            self.assertEqual(ya(), "LEIDO DE ESTA FACTURA")
+            core.config["memoria_por_ruc"] = True                      # solo si se enciende a propósito
+            core._apply_issuer_memory(voted)
+            self.assertEqual(ya(), "NOMBRE DE OTRA FACTURA")
+            # y document() no la invoca si está apagada
+            nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".xml"))
+            sha = core.add(nombre, data)[0]["sha"]; core.enqueue([sha]); core.wait()
+            llamadas = []
+            core._apply_issuer_memory = lambda v: llamadas.append(1)
+            core.config["memoria_por_ruc"] = False
+            core.document(sha)
+            self.assertEqual(llamadas, [])
+            core.config["memoria_por_ruc"] = True
+            core.document(sha)
+            self.assertEqual(llamadas, [1])
+
+    def test_incremental_summary_matches_full_recompute(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            core.MIN_INCREMENTAL = 0                                   # forzar el camino incremental con pocas facturas
+            for nombre, data, _ in [x for x in make_samples.build() if not x[0].lower().endswith(".png")][:4]:
+                core.add(nombre, data)
+            core.enqueue(); core.wait()
+            core.summary_cached()
+            sha = core.summary_cached()[0][0]["sha"]
+            d = core.document(sha)
+            core.validate(sha, {f: v["value"] for f, v in d["ensemble"].items()}, {}, "x", "", items=d["items"])
+            inc = core.summary_cached()[0]
+            self.assertEqual(next(r for r in inc if r["sha"] == sha)["status"], "validado")
+            core._touch_all = True                                     # recálculo completo desde cero
+            core._sum = None
+            full = core.summary()[0]
+            # entre recálculos totales solo puede diferir la confianza (depende de los pesos de motor, que mueve cada revisión)
+            key = lambda rows: sorted(({k: v for k, v in r.items() if not k.startswith(("conf", "nivel_conf"))} for r in rows), key=lambda r: r["sha"])
+            self.assertEqual(key(inc), key(full))
+            core._full["validadas"] = -100                             # pasado el umbral de revisiones, se rehace todo y coincide exacto
+            core._sum = None
+            self.assertEqual(sorted(core.summary_cached()[0], key=lambda r: r["sha"]), sorted(full, key=lambda r: r["sha"]))
 
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:

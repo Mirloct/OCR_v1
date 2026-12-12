@@ -21,7 +21,7 @@
 | Palabras corregidas | Sugerencia «ya la corregiste antes» y confusiones de un carácter (≥ 2 veces) que dan una palabra conocida |
 | Textos validados | Vocabulario: no se vuelve a sugerir lo ya confirmado |
 | Códigos validados | Se separan de la descripción y se corrigen lecturas con 1 carácter dañado |
-| Emisor ya validado (mismo RUC) | Se propone su nombre y dirección confirmados |
+| Emisor ya validado (mismo RUC) | **No se aplica** (apagado por defecto): cada factura muestra lo que se lee de ella. Se puede encender con `"memoria_por_ruc": true` en `config.json` |
 
 ## Aprendizaje portátil
 - **Exportar aprendizaje** (pestaña *Ingesta*): `.zip` con revisiones + correcciones, reglas, plantillas, vocabulario e historial. Versión **solo reglas** (sin valores de facturas) para compartir. Nunca incluye imágenes ni archivos originales.
