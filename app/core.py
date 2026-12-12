@@ -584,25 +584,126 @@ class Core:
                                 for x in glosa.suggest(i.get("descripcion"), known, pares=pares, confusiones=conf)]
             for k in ("emisor", "receptor", "direccion_emisor"):
                 suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known, nombre=True, pares=pares, confusiones=conf)]
-        conf_ocr = confianza.evaluar(voted, res, best_items[1]["items"], issues, suggestions, self.meta(), stats) if voted else None
+        zonas, plantilla = ({}, None)
+        if voted:
+            ref = voted if not reviewed else {k: {"value": v} for k, v in reviewed["truth"].items()}   # revisada: se compara con los valores finales
+            zonas, plantilla = self._reconocer_plantilla(self._zonas_aprendidas(sha, ref), ref)
+            if reviewed:
+                zonas = {}
+        conf_ocr = confianza.evaluar(voted, res, best_items[1]["items"], issues, suggestions, self.meta(), stats, self.tasas_error(),
+                                     zonas if plantilla and plantilla["comparados"] >= 2 else None) if voted else None
         conf = (confianza.verificada(conf_ocr) if reviewed else conf_ocr) if conf_ocr else None
         return {"sha": sha, "name": name, "kind": kind, "confidence": conf, "confidence_ocr": conf_ocr, "size": size, "pages": npages, "error": error,
                 "results": res, "errors": errors, "ensemble": voted, "issues": issues,
                 "items": items, "suggestions": suggestions, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],
                 "items_engine": "revisor" if items is not best_items[1]["items"] else best_items[0],
-                "validation": reviewed, "zonas": self._zonas_aprendidas(sha, voted) if not reviewed else {},
+                "validation": reviewed, "zonas": zonas, "plantilla": plantilla,
                 **({"items_cand": self._candidatos_celdas(items, res)} if celdas else {})}
 
     COLUMNAS = ("cantidad", "unidad", "codigo", "descripcion", "valor_unitario", "importe")
+    # Taxonomía corta y excluyente de errores señalables (basada en las usadas en extracción de documentos y OCR: sustitución/omisión de
+    # caracteres, valor tomado de otra etiqueta, dato no respaldado por el documento, dato omitido, mal formato, fragmentado/mezclado)
+    TIPOS_ERROR = {"lectura": "Caracteres mal leídos", "campo_equivocado": "Tomó otro dato", "inventado": "No está en la factura",
+                   "faltante": "Está en la factura y no lo leyó", "formato": "Mal formato (fecha, monto, moneda)",
+                   "fragmentado": "Cortado o mezclado con otro texto", "otro": "Otro"}
+
+    @staticmethod
+    def _clave_celda(col, v):
+        if col in ("cantidad", "valor_unitario", "importe"):
+            n = extract.parse_amount(str(v))
+            return n if n is not None else str(v).strip().lower()
+        return " ".join(str(v).lower().split())
+
+    @classmethod
+    def _clean_errores(cls, errores):
+        """Errores del modelo señalados por el revisor: [{campo | (linea, columna), tipo, nota}]."""
+        if errores is None:
+            return []
+        if not isinstance(errores, list) or len(errores) > 400:
+            raise ValueError("Errores señalados no válidos")
+        out = []
+        for e in errores:
+            if not isinstance(e, dict) or e.get("tipo") not in cls.TIPOS_ERROR:
+                raise ValueError("Tipo de error no válido")
+            item = {"tipo": e["tipo"], "nota": str(e.get("nota") or "")[:300]}
+            if e.get("columna") is not None:
+                if e["columna"] not in cls.COLUMNAS or not isinstance(e.get("linea"), int) or not 0 <= e["linea"] < 500:
+                    raise ValueError("Celda señalada no válida")
+                item.update(ambito="celda", linea=e["linea"], columna=e["columna"])
+            elif e.get("campo") in extract.FIELDS:
+                item.update(ambito="campo", campo=e["campo"])
+            else:
+                raise ValueError("Campo señalado no válido")
+            out.append(item)
+        return out
+
+    def _enriquecer_errores(self, d, truth, items_final, errores):
+        """Agrega a cada marca lo que el comité propuso, lo correcto y qué motores fallaron o acertaron en ese dato."""
+        res, out = d["results"], []
+        cand = self._candidatos_celdas(items_final, res) if any(e["ambito"] == "celda" for e in errores) and items_final else []
+        for e in errores:
+            m = dict(e)
+            if e["ambito"] == "campo":
+                f, final = e["campo"], truth.get(e["campo"])
+                m["valor_comite"] = (d["ensemble"].get(f) or {}).get("value")
+                m["valor_correcto"] = final
+                lectura = {eid: r["fields"].get(f) for eid, r in res.items()}
+                m["motores_bien"] = sorted(x for x, v in lectura.items() if v is not None and extract.compare_key(f, v) == extract.compare_key(f, final))
+                m["motores_mal"] = sorted(x for x, v in lectura.items() if x not in m["motores_bien"] and (v is not None or final is not None))
+            else:
+                n, c = e["linea"], e["columna"]
+                fila = (items_final or [])[n] if items_final and n < len(items_final) else {}
+                final = fila.get(c)
+                m["valor_correcto"] = final
+                m["valor_comite"] = ((d["items_ocr"] or [])[n].get(c) if n < len(d["items_ocr"] or []) else None)
+                bien, mal = set(), set()
+                for o in (cand[n][c] if n < len(cand) else []):
+                    (bien if final is not None and self._clave_celda(c, o["value"]) == self._clave_celda(c, final) else mal).update(o["engines"])
+                m["motores_bien"], m["motores_mal"] = sorted(bien), sorted(mal - bien)
+            out.append(m)
+        return out
+
+    def errores_marcados(self):
+        """Todas las marcas de error de la última revisión de cada factura (conservadas aunque la factura salga de la lista)."""
+        last = {}
+        for sha, data in self.q("SELECT sha, data FROM validations ORDER BY id"):
+            last[sha] = data
+        out = []
+        for sha, data in last.items():
+            v = json.loads(data)
+            for m in v.get("errores_marcados") or []:
+                out.append({"sha": sha, "archivo": v.get("name"), **m})
+        return out
+
+    def errores_resumen(self):
+        marcas, validadas = self.errores_marcados(), len(set(r[0] for r in self.q("SELECT sha FROM validations")))
+        por_tipo, por_campo, por_motor = Counter(), {}, {}
+        for m in marcas:
+            por_tipo[m["tipo"]] += 1
+            k = m.get("campo") or "linea." + m["columna"]
+            por_campo.setdefault(k, Counter())[m["tipo"]] += 1
+            for e in m.get("motores_mal") or []:
+                por_motor.setdefault(e, Counter())[m["tipo"]] += 1
+        return {"validadas": validadas, "total": len(marcas), "tipos": self.TIPOS_ERROR, "por_tipo": dict(por_tipo),
+                "por_campo": {k: dict(v) for k, v in por_campo.items()}, "por_motor": {k: dict(v) for k, v in por_motor.items()}}
+
+    def tasas_error(self):
+        """Por campo: en cuántas facturas revisadas el revisor señaló un error del modelo. Baja la confianza de ese campo en facturas
+        nuevas (la corrección se hereda a lo pendiente). Las celdas de la tabla de líneas cuentan para «descripcion»."""
+        key = (self.rev_user,)
+        if getattr(self, "_tasas", (None,))[0] == key:
+            return self._tasas[1]
+        docs, total = {}, len(set(r[0] for r in self.q("SELECT sha FROM validations")))
+        for m in self.errores_marcados():
+            docs.setdefault("descripcion" if m["ambito"] == "celda" else m["campo"], set()).add(m["sha"])
+        out = {f: {"docs": len(v), "de": total} for f, v in docs.items()}
+        self._tasas = (key, out)
+        return out
 
     def _candidatos_celdas(self, items, res):
         """Por cada línea mostrada y cada columna: lo que leyó cada motor en esa línea (alineadas por parecido/orden), sin
         repetir valores iguales. Es lo que permite elegir celda por celda cuando ningún motor coincide."""
-        def clave(col, v):
-            if col in ("cantidad", "valor_unitario", "importe"):
-                n = extract.parse_amount(str(v))
-                return n if n is not None else str(v).strip().lower()
-            return " ".join(str(v).lower().split())
+        clave = self._clave_celda
         out = [{c: {} for c in self.COLUMNAS} for _ in items]
         for eid, r in res.items():
             eit = r.get("items") or []
@@ -654,6 +755,31 @@ class Core:
         except Exception as e:  # una plantilla dañada no debe impedir abrir la factura
             self.diag.event("error_plantilla", sha=sha, error=self.diag.error_info(e))
             return {}
+
+    def _reconocer_plantilla(self, zonas, voted):
+        """¿Esta factura tiene el mismo diseño que las que ya revisaste de ese emisor? Se compara lo que dice cada zona aprendida con lo que
+        leyó el comité en toda la página: si coinciden la mayoría de los campos comparables, es la misma plantilla; si no, es otro diseño
+        del mismo emisor y las zonas no se usan (así una plantilla vieja no contamina un diseño nuevo).
+        Devuelve (zonas a usar, estado)."""
+        if not zonas:
+            return {}, None
+        comp = {k: z for k, z in zonas.items() if k != "ruc_emisor" and (voted.get(k) or {}).get("value") not in (None, "")}
+        ok = [k for k, z in comp.items() if extract.compare_key(k, z["valor"]) == extract.compare_key(k, voted[k]["value"])]
+        n = max(z["veces"] for z in zonas.values())
+        estado = {"ruc": (voted.get("ruc_emisor") or {}).get("value"), "revisiones": n, "comparados": len(comp), "coinciden": len(ok),
+                  "reconocida": len(comp) < 2 or len(ok) / len(comp) >= 0.5, "campos": sorted(zonas)}
+        estado["acuerdan"] = ok
+        estado["discrepan"] = sorted(set(comp) - set(ok))
+        return (zonas if estado["reconocida"] else {}), estado
+
+    def _tocar_mismo_emisor(self, ruc):
+        """Una plantilla cambió: las facturas pendientes del mismo emisor se recalculan en el siguiente resumen (no solo la revisada)."""
+        n = 0
+        with self.lock:
+            for sha, (why, row) in list(self._rows.items()):
+                if row.get("ruc_emisor") == ruc and sha not in self._touch:
+                    self._touch.add(sha); n += 1
+        return n
 
     def _apply_issuer_memory(self, voted):
         """(Opcional, `memoria_por_ruc: true`) Emisor ya validado antes con el mismo RUC: pone su nombre y dirección confirmados
@@ -772,7 +898,7 @@ class Core:
             casos.append((d["confidence_ocr"]["global"]["p"], ok))
         return confianza.calibracion(casos)
 
-    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None, regions=None, segundos=None):
+    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None, regions=None, segundos=None, errores=None):
         d = self.document(sha)
         if not d or not d["results"]:
             raise ValueError("El documento no tiene resultados que validar")
@@ -795,8 +921,10 @@ class Core:
         # Registro de corrección: qué propuso el comité y qué hizo la persona (campos, líneas, texto, sugerencias, zonas)
         eventos = conocimiento.correcciones(d, clean, items_final if items_final is not None else d["items_ocr"], chosen_ok,
                                             regions_final, d["suggestions"], segundos)
+        marcas = self._enriquecer_errores(d, clean, items_final if items_final is not None else d["items_ocr"], self._clean_errores(errores))
+        eventos += [{**m, "tipo": "error_marcado", "tipo_error": m["tipo"]} for m in marcas]
         payload = {"truth": clean, "kind": d["kind"], "name": d["name"], "ensemble_at_review": snapshot, "note": str(note)[:1000],
-                   "items": items_final, "regions": regions_final, "correcciones": eventos,
+                   "items": items_final, "regions": regions_final, "correcciones": eventos, "errores_marcados": marcas,
                    "resumen_correcciones": conocimiento.resumen_correcciones(eventos),
                    "chosen": chosen_ok}
         self.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
@@ -804,6 +932,9 @@ class Core:
         self.diag.log_correcciones(sha, d["name"], str(reviewer)[:100], eventos)
         if payload["regions"] and clean.get("ruc_emisor") and extract.valid_ruc(clean["ruc_emisor"]):
             self.diag.set_template(clean["ruc_emisor"], payload["regions"])
+            n = self._tocar_mismo_emisor(clean["ruc_emisor"])
+            if n:
+                self.actividad("reglas", f"Plantilla del emisor {clean['ruc_emisor']} actualizada: se recalcularon {n} factura(s) pendiente(s) del mismo emisor")
         self.actividad("revision", f"Factura «{d['name']}» revisada por {str(reviewer)[:40] or 'sin nombre'}")
         self.diag.event("validacion", sha=sha, corregidos=[k for k, v in clean.items()
                         if extract.compare_key(k, v) != extract.compare_key(k, snapshot.get(k))])

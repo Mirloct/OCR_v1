@@ -33,3 +33,35 @@
 Decaimiento por antigüedad de las validaciones (deriva), reentrenar modelos de reconocimiento (hoy se aprende alrededor de ellos, sin tocar sus pesos), y segundo revisor en facturas dudosas para medir acuerdo entre personas.
 
 Fuentes: LlamaIndex (feedback loops en extracción), AWS Builder Center (HITL y almacén de verdad de campo), ABBYY (IDP feedback loop), MLflow / LaunchDarkly / se-ml (versionado, compuertas y bucles de retroalimentación), DFKI (aprendizaje por retroalimentación para corrección post-extracción), Docsumo (corrección de caracteres con matrices de confusión).
+
+
+## Señalar cuándo se equivoca el modelo («⚑ Se equivocó»)
+
+Cada campo y cada celda de la tabla tienen un botón ⚑ para indicar **qué hizo mal el modelo**, no solo cuál es el valor correcto:
+caracteres mal leídos, tomó otro dato, no está en la factura, está y no lo leyó, mal formato, cortado o mezclado, otro.
+Al guardar, el sistema agrega a cada marca lo que propuso el comité, el valor final y **qué motores fallaron y cuáles acertaron**.
+
+Qué se hace con ello:
+- Queda en `data/correcciones.jsonl` (evento `error_marcado`, permanente y viaja en el paquete de aprendizaje) y en las hojas **Errores_marcados** y **Errores_resumen** del Excel (por tipo, campo y motor).
+- Si en ≥10 % de las facturas revisadas (mínimo 3) señalaste error en un campo, baja la confianza de ese campo en las facturas nuevas y lo explica.
+- Al reabrir una factura ya revisada se ven las marcas y «Modelo propuso → Final guardado».
+- Solo vale la última revisión de cada factura.
+
+Fundamento (prácticas actuales): registrar toda corrección como verdad de campo y medir tasas de error por campo/motor
+([AWS: HITL para extracción de documentos](https://builder.aws.com/content/3HR4WZAl4gsTJ02TR1ACFzwJ2Gb/building-a-human-in-the-loop-review-system-for-ai-document-extraction),
+[Docsumo](https://docsumo.com/blog/human-in-the-loop-systems)); feedback estructurado que nombra el patrón de error y distingue semántico vs. de diseño
+([MADP, arXiv 2605.17159](https://arxiv.org/pdf/2605.17159)); tipos «faltante» / «mal clasificado» en extracción clave-valor
+([US 12602947](https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/12602947)); errores de OCR por sustitución, omisión, inserción y confusión de caracteres parecidos
+([arXiv 2604.08115](https://arxiv.org/pdf/2604.08115), [arXiv 2610.22726](https://arxiv.org/pdf/2610.22726));
+desalineación clave-valor y corrupción numérica ([arXiv 2609.17538](https://arxiv.org/pdf/2609.17538));
+revisar primero lo incierto o en conflicto ([arXiv 2312.09880](https://arxiv.org/pdf/2312.09880)); taxonomía corta y excluyente con «otro» ([arXiv 2306.15777](https://arxiv.org/pdf/2306.15777)).
+
+## Plantillas (diseño de factura por emisor)
+
+Al marcar zonas, se guarda la plantilla del emisor (RUC). En una factura nueva del mismo emisor:
+1. Se lee cada zona aprendida y se compara con lo que leyó el comité en toda la página.
+2. Si coinciden la mayoría de los campos comparables, se **reconoce la plantilla** («📍 Plantilla reconocida»); si no, es **otro diseño del mismo emisor** y su plantilla no se usa («⚠ otro diseño»), para que un diseño viejo no contamine uno nuevo.
+3. Con plantilla reconocida: la zona que coincide con el comité sube un poco la confianza del campo; la que discrepa la baja y lo explica, así la factura sube en la cola de revisión.
+4. Al guardar una factura con zonas, las pendientes del mismo emisor se recalculan de inmediato.
+Nunca se sobrescribe un valor: la zona es evidencia y candidato, el valor final lo decide la factura y tú.
+Pendiente (no hecho): aprender columnas de la tabla por plantilla (la zona de celda aún no se guarda como plantilla).

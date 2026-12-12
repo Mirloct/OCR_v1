@@ -203,6 +203,17 @@ def xlsx(core):
           ([r["inicio"], e, m["tareas"], m["segundos"], m["medio_s"],
             round(100 * m["segundos"] / max(1e-9, sum(x["segundos"] for x in r["motores"].values())), 1)]
            for r in runs for e, m in sorted(r["motores"].items(), key=lambda kv: -kv[1]["segundos"])))
+    marcas = core.errores_marcados()
+    sheet("Errores_marcados", ["archivo", "ambito", "campo_o_columna", "linea", "tipo", "tipo_descripcion", "valor_comite", "valor_correcto",
+                               "motores_mal", "motores_bien", "nota"],
+          ([m["archivo"], m["ambito"], m.get("campo") or m.get("columna"), (m["linea"] + 1) if m.get("linea") is not None else None, m["tipo"],
+            core.TIPOS_ERROR[m["tipo"]], m.get("valor_comite"), m.get("valor_correcto"), ", ".join(m.get("motores_mal") or []),
+            ", ".join(m.get("motores_bien") or []), m.get("nota")] for m in marcas))
+    er = core.errores_resumen()
+    sheet("Errores_resumen", ["dimension", "nombre", "tipo", "veces"],
+          [["tipo", "(todos)", t, n] for t, n in er["por_tipo"].items()] +
+          [["campo", k, t, n] for k, v in er["por_campo"].items() for t, n in v.items()] +
+          [["motor_que_fallo", k, t, n] for k, v in er["por_motor"].items() for t, n in v.items()])
     sheet("Transcripcion", ["archivo", "motor", "texto"],
           ([d["name"], eid, r["text"]] for d in docs for eid, r in d["results"].items()))
     sheet("Errores", ["archivo", "motor", "error"],

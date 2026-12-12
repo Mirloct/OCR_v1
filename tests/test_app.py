@@ -1076,6 +1076,80 @@ class EndToEnd(unittest.TestCase):
             r = core.zona_celda(sha, 1, [0, 0, 1, 1], "importe")                # toda la página: algún motor lee algo
             self.assertIn("motores", r)
 
+    def test_flagging_model_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".pdf"))
+            sha = core.add(nombre, data)[0]["sha"]
+            core.enqueue([sha]); core.wait()
+            d = core.document(sha, celdas=True)
+            truth = {k: v["value"] for k, v in d["ensemble"].items()}
+            truth["total"] = "999.99"                                   # el revisor corrige el total
+            items = [dict(i) for i in d["items"]]
+            for bad in ({"tipo": "no_existe", "campo": "total"}, {"tipo": "lectura", "campo": "xx"},
+                        {"tipo": "lectura", "linea": 0, "columna": "nada"}):
+                with self.assertRaises(ValueError):
+                    core.validate(sha, truth, {}, "t", items=items, errores=[bad])
+            self.assertEqual(core.errores_marcados(), [])               # nada se guardó con marcas inválidas
+            core.validate(sha, truth, {}, "t", items=items, errores=[{"tipo": "lectura", "campo": "total", "nota": "5 leído como 6"},
+                                                                       {"tipo": "campo_equivocado", "linea": 0, "columna": "importe"}])
+            m = core.errores_marcados()
+            self.assertEqual(len(m), 2)
+            campo = next(x for x in m if x["ambito"] == "campo")
+            self.assertEqual(campo["valor_correcto"], "999.99")
+            self.assertEqual(campo["nota"], "5 leído como 6")
+            self.assertTrue(set(campo["motores_mal"]) | set(campo["motores_bien"]))
+            self.assertIn("error_marcado", {e["tipo"] for e in core.validation(sha)["correcciones"]})
+            rev = core.document(sha)                                      # al reabrirla se ven las marcas y lo propuesto vs lo final
+            self.assertEqual(len(rev["validation"]["errores_marcados"]), 2)
+            self.assertEqual(rev["validation"]["truth"]["total"], "999.99")
+            self.assertIn("total", rev["validation"]["ensemble_at_review"])
+            r = core.errores_resumen()
+            self.assertEqual(r["total"], 2); self.assertEqual(r["por_tipo"]["lectura"], 1)
+            self.assertIn("linea.importe", r["por_campo"])
+            # una revisión posterior sin marcas reemplaza a la anterior (vale la última)
+            core.validate(sha, truth, {}, "t", items=items)
+            self.assertEqual(core.errores_marcados(), [])
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(export.xlsx(core)))
+            self.assertIn("Errores_marcados", wb.sheetnames); self.assertIn("Errores_resumen", wb.sheetnames)
+
+    def test_flagged_error_rate_lowers_confidence(self):
+        from app import confianza
+        voted = {"total": {"value": "10.00", "level": "acuerdo", "score": 1.0, "support": ["ppocr_v6", "easyocr"]}}
+        meta = {"ppocr_v6": {"family": "paddle", "prior": 0.8}, "easyocr": {"family": "easy", "prior": 0.7}}
+        base = confianza.evaluar(voted, {}, [], [], [], meta, {})["campos"]["total"]["p"]
+        flagged = confianza.evaluar(voted, {}, [], [], [], meta, {}, {"total": {"docs": 5, "de": 10}})["campos"]["total"]
+        self.assertLess(flagged["p"], base)
+        self.assertTrue(any("señalaste" in w for w in flagged["motivos"]))
+        few = confianza.evaluar(voted, {}, [], [], [], meta, {}, {"total": {"docs": 2, "de": 10}})["campos"]["total"]["p"]
+        self.assertEqual(few, base)                                      # con menos de 3 casos no se penaliza
+
+    def test_template_recognition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            voted = {"ruc_emisor": {"value": "20100070970"}, "total": {"value": "10.00"}, "numero": {"value": "F001-1"}}
+            z = {"total": {"valor": "10.00", "veces": 3}, "numero": {"valor": "F001-1", "veces": 3}}
+            usa, st = core._reconocer_plantilla(z, voted)
+            self.assertTrue(st["reconocida"]); self.assertEqual(usa, z); self.assertEqual(st["coinciden"], 2)
+            otro = {"total": {"valor": "55.00", "veces": 3}, "numero": {"valor": "B009-7", "veces": 3}}
+            usa, st = core._reconocer_plantilla(otro, voted)          # otro diseño del mismo emisor: no se usa
+            self.assertFalse(st["reconocida"]); self.assertEqual(usa, {})
+            self.assertEqual(core._reconocer_plantilla({}, voted), ({}, None))
+            # propagación: al cambiar la plantilla se recalculan solo las pendientes del mismo emisor
+            core._rows = {"a": (frozenset(), {"ruc_emisor": "20100070970"}), "b": (frozenset(), {"ruc_emisor": "20512345678"})}
+            core._touch = set()
+            self.assertEqual(core._tocar_mismo_emisor("20100070970"), 1)
+            self.assertEqual(core._touch, {"a"})
+        from app import confianza
+        voted = {"total": {"value": "10.00", "level": "acuerdo", "score": 0.7, "support": ["ppocr_v6", "easyocr"]}}
+        meta = {"ppocr_v6": {"family": "paddle", "prior": 0.8}, "easyocr": {"family": "easy", "prior": 0.7}}
+        base = confianza.evaluar(voted, {}, [], [], [], meta, {})["campos"]["total"]["p"]
+        si = confianza.evaluar(voted, {}, [], [], [], meta, {}, None, {"total": {"valor": "10.00"}})["campos"]["total"]["p"]
+        no = confianza.evaluar(voted, {}, [], [], [], meta, {}, None, {"total": {"valor": "12.00"}})["campos"]["total"]
+        self.assertGreater(si, base); self.assertLess(no["p"], base)
+        self.assertTrue(any("zona aprendida" in w for w in no["motivos"]))
+
     def test_run_history_and_excel_sheets(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

@@ -92,6 +92,8 @@ def make_handler(core, token):
             if path in STATIC:
                 name, ctype = STATIC[path]
                 return self.send(200, (ROOT / "web" / name).read_bytes(), ctype)
+            if path == "/api/errores":
+                return self.send(200, core.errores_resumen())
             if path == "/api/progress":  # consulta barata para la barra de avance (sin recalcular la tabla)
                 return self.send(200, {**core.progreso(), "rev": core.rev_user + core.rev_work})
             if path == "/api/state":
@@ -193,7 +195,7 @@ def make_handler(core, token):
                 if url.path == "/api/validate":
                     core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
                                   data.get("note", ""), background=True, items=data.get("items"), regions=data.get("regions"),
-                                  segundos=data.get("segundos"))
+                                  segundos=data.get("segundos"), errores=data.get("errores"))
                     return self.send(200, {"ok": True})
                 if url.path == "/api/error_pagina":  # la propia página avisa si algo falló al cargar o al usarse
                     core.diag.event("error_pagina", mensaje=str(data.get("mensaje", ""))[:300], donde=str(data.get("donde", ""))[:200],

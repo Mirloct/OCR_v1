@@ -385,7 +385,7 @@ async function load(sha) {
   page = 1; touched = false; inicioRevision = Date.now();
   confirmaVacios = null; $("save").textContent = "Guardar validación y seguir"; $("saved").style.color = "";
   $("pick").value = sha; $("saved").textContent = ""; $("note").value = doc.validation?.note || "";
-  regions = JSON.parse(JSON.stringify(doc.validation?.regions || {})); zonaActiva = null; $("stage").classList.remove("marcando");
+  regions = JSON.parse(JSON.stringify(doc.validation?.regions || {})); errCampo = Object.fromEntries((doc.validation?.errores_marcados || []).filter(m => m.ambito === "campo").map(m => [m.campo, m.tipo])); zonaActiva = null; $("stage").classList.remove("marcando");
   showPage(); renderFields(); pintarZonas();
 }
 
@@ -438,6 +438,20 @@ const celda = (n, campo, i, ancho, ayuda) => el("input", {class: "numitem", "dat
   "aria-label": campo.replace("_", " ") + " de la línea " + (n + 1), style: `width:${ancho}`, inputmode: ["cantidad", "valor_unitario", "importe"].includes(campo) ? "decimal" : "text",
   oninput: () => { touched = true; }});
 // ---- elegir, celda por celda, lo que dice la factura entre lo que leyó cada motor (o marcarlo en la imagen)
+// ---- «Se equivocó»: el revisor señala qué tipo de error cometió el modelo (se guarda y se usa para diagnosticar y bajar confianza)
+const TIPOS_ERROR = {lectura: "Caracteres mal leídos", campo_equivocado: "Tomó otro dato", inventado: "No está en la factura",
+  faltante: "Está y no lo leyó", formato: "Mal formato (fecha, monto…)", fragmentado: "Cortado o mezclado", otro: "Otro"};
+let errCampo = {};   // campo → tipo de error señalado en esta factura
+function menuError(btn, actual, alElegir) {
+  document.querySelectorAll(".candmenu").forEach(m => m.remove());
+  const menu = el("div", {class: "candmenu"}, el("div", {class: "muted", text: "¿Qué hizo mal el modelo?"}),
+    ...Object.entries(TIPOS_ERROR).map(([k, t]) => el("button", {type: "button", class: "cand" + (actual === k ? " sel" : ""), "data-tipo": k,
+      onclick: () => { touched = true; menu.remove(); alElegir(k); }}, el("span", {text: t}))),
+    actual ? el("button", {type: "button", class: "btn ghost", "data-tipo": "", text: "Quitar la marca", onclick: () => { menu.remove(); alElegir(null); }}) : null);
+  document.body.append(menu);
+  const r = btn.getBoundingClientRect();
+  Object.assign(menu.style, {left: Math.max(8, Math.min(r.left, innerWidth - 400)) + "px", top: r.bottom + scrollY + 2 + "px"});
+}
 const CELDAS = {cantidad: "Cantidad", unidad: "Unidad", codigo: "Código", descripcion: "Descripción", valor_unitario: "V. unitario", importe: "Importe"};
 function menuCelda(btn, n, campo) {
   document.querySelectorAll(".candmenu").forEach(m => m.remove());
@@ -448,18 +462,21 @@ function menuCelda(btn, n, campo) {
     ...(c.length ? c.map(o => el("button", {type: "button", class: "cand" + (String(actual ?? "") === o.value ? " sel" : ""), onclick: () => {
       work[n][campo] = o.value; touched = true; menu.remove(); renderItems();
     }}, el("span", {text: o.value}), el("small", {text: o.engines.map(label).join(", ")}))) : [el("div", {class: "muted", text: "Ningún motor leyó este dato en esta línea."})]),
-    el("button", {type: "button", class: "btn ghost", text: "▭ Marcarlo en la imagen", onclick: () => { menu.remove(); activarZonaCelda(n, campo); }}));
+    el("button", {type: "button", class: "btn ghost", text: "▭ Marcarlo en la imagen", onclick: () => { menu.remove(); activarZonaCelda(n, campo); }}),
+    el("button", {type: "button", class: "btn ghost errbtn" + ((work[n]._e || {})[campo] ? " on" : ""), "data-errcelda": campo,
+      text: (work[n]._e || {})[campo] ? "⚑ Error señalado: " + TIPOS_ERROR[work[n]._e[campo]] + " (cambiar)" : "⚑ Se equivocó aquí",
+      onclick: () => { menu.remove(); menuError(btn, (work[n]._e || {})[campo], t => { work[n]._e = {...(work[n]._e || {})}; if (t) work[n]._e[campo] = t; else delete work[n]._e[campo]; renderItems(); }); }}));
   document.body.append(menu);
   const r = btn.getBoundingClientRect();
   Object.assign(menu.style, {left: Math.max(8, Math.min(r.left, innerWidth - 400)) + "px", top: r.bottom + scrollY + 2 + "px"});
 }
-document.addEventListener("click", e => { if (!e.target.closest(".candmenu, .celdabtn")) document.querySelectorAll(".candmenu").forEach(m => m.remove()); });
+document.addEventListener("click", e => { if (!e.target.closest(".candmenu, .celdabtn, .errbtn")) document.querySelectorAll(".candmenu").forEach(m => m.remove()); });
 const conSel = (n, campo, control) => {
   const c = (work[n]._c || {})[campo] || [];
   return el("div", {class: "celdasel"}, control,
-    el("button", {class: "celdabtn" + (c.length > 1 ? " disc" : ""), type: "button",
+    el("button", {class: "celdabtn" + (c.length > 1 ? " disc" : "") + ((work[n]._e || {})[campo] ? " err" : ""), type: "button",
       title: c.length > 1 ? `Los motores no coinciden (${c.length} lecturas distintas): elige la correcta o márcala en la imagen` : "Elegir entre lo que leyó cada motor o marcarlo en la imagen",
-      text: c.length > 1 ? `▾ ${c.length}` : "▾", onclick: e => menuCelda(e.currentTarget, n, campo)}));
+      text: ((work[n]._e || {})[campo] ? "⚑ " : "") + (c.length > 1 ? `▾ ${c.length}` : "▾"), onclick: e => menuCelda(e.currentTarget, n, campo)}));
 };
 function activarZonaCelda(n, campo) {
   if (!["pdf", "image"].includes(doc.kind)) { toast("Este documento no tiene imagen sobre la cual marcar"); return; }
@@ -581,7 +598,11 @@ function renderFields() {
     if (v?.chosen?.[f]) input.dataset.engine = v.chosen[f];
     input.addEventListener("focus", () => highlight(f, ens.support.length ? ens.support : engines));
     mark();
-    const cands = el("div", {class: "cands"}, ...buttons);
+    const prop = v?.ensemble_at_review?.[f], fin = v?.truth?.[f];
+    const cambio = v && !blind && String(prop ?? "") !== String(fin ?? "")
+      ? el("div", {class: "muted finalvs", title: "Lo que propuso el modelo al revisarla y lo que quedó como valor final: de aquí aprende el sistema",
+          text: `Modelo propuso: ${prop ?? "(nada)"} → Final guardado: ${fin ?? "(vacío)"}`}) : null;
+    const cands = el("div", {class: "cands"}, cambio, ...buttons);
     FILAS[f] = {input, cands, mark};
     // zona aprendida de este emisor: dónde estaba este campo en sus facturas anteriores
     const zl = doc.zonas?.[f];
@@ -591,14 +612,22 @@ function renderFields() {
     const marcar = el("button", {class: "btn ghost zonabtn", type: "button", title: "Dibuja un rectángulo sobre la imagen donde está la respuesta: lee ese texto y le enseña al modelo dónde buscar",
       text: regions[f] ? "▭ Zona ✓" : "▭ Marcar zona", onclick: () => activarZona(f, marcar)});
     marcar.dataset.field = f;
+    const err = el("button", {class: "btn ghost errbtn" + (errCampo[f] ? " on" : ""), type: "button", "data-errcampo": f,
+      title: "Señala que el modelo se equivocó en este campo y de qué forma: sirve para diagnosticar y para desconfiar de este campo en otras facturas",
+      text: errCampo[f] ? "⚑ " + TIPOS_ERROR[errCampo[f]] : "⚑ Se equivocó",
+      onclick: () => menuError(err, errCampo[f], t => { if (t) errCampo[f] = t; else delete errCampo[f]; err.className = "btn ghost errbtn" + (t ? " on" : ""); err.textContent = t ? "⚑ " + TIPOS_ERROR[t] : "⚑ Se equivocó"; })});
     return el("tr", {}, el("td", {class: "name", text: NAME[f] + (state.critical.includes(f) ? " *" : "")},
-      blind ? null : conf(doc.confidence?.campos?.[f]), blind ? null : el("div", {}, tag(ens.level, LEVEL[ens.level])), marcar), el("td", {}, input, cands));
+      blind ? null : conf(doc.confidence?.campos?.[f]), blind ? null : el("div", {}, tag(ens.level, LEVEL[ens.level])), marcar, err), el("td", {}, input, cands));
   });
   const g = doc.confidence?.global;
+  const pl = doc.plantilla;
   $("docconf").replaceChildren(...(blind || !g ? [] : [el("b", {text: "Confianza de la factura: "}), conf(g),
-    el("span", {class: "muted", text: g.nivel === "verificada" ? "  Ya la revisaste." : (g.motivos?.length ? "  " + g.motivos.join(" · ") : "")})]));
+    el("span", {class: "muted", text: g.nivel === "verificada" ? "  Ya la revisaste." : (g.motivos?.length ? "  " + g.motivos.join(" · ") : "")})]),
+    ...(blind || !pl ? [] : [el("span", {id: "plantilla", class: "muted", title: `Zonas aprendidas de ${pl.revisiones} revisión(es) de este emisor. Coinciden: ${pl.acuerdan.join(", ") || "—"}. Discrepan: ${pl.discrepan.join(", ") || "—"}`,
+      text: pl.reconocida ? `  📍 Plantilla reconocida (${pl.coinciden}/${pl.comparados} campos coinciden)` : `  ⚠ Mismo emisor pero otro diseño (${pl.coinciden}/${pl.comparados}): no se usó su plantilla`})]));
   table($("fields"), ["Campo (* crítico)", "Valor final y propuestas por motor"], rows);
   work = doc.items.map((i, n) => ({...i, _c: (doc.items_cand || [])[n]}));
+  for (const m of (doc.validation?.errores_marcados || [])) if (m.ambito === "celda" && work[m.linea]) work[m.linea]._e = {...(work[m.linea]._e || {}), [m.columna]: m.tipo};
   renderItems();
   renderSuggestions();
   const t = $("tpick");
@@ -627,13 +656,16 @@ async function save() {
   }
   syncItems();
   // una línea sin descripción ni montos no es una transacción: no se guarda como caja vacía
-  const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo).map(({_c, ...i}) => i);
+  const guardadas = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo);
+  const items = guardadas.map(({_c, _e, ...i}) => i);
+  const errores = [...Object.entries(errCampo).filter(([f]) => f in truth).map(([campo, tipo]) => ({campo, tipo})),
+    ...guardadas.flatMap((i, linea) => Object.entries(i._e || {}).map(([columna, tipo]) => ({linea, columna, tipo})))];
   if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
   const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => truth[f]));  // una zona sin valor no enseña nada
   const btn = $("save"), sha = doc.sha;
   btn.disabled = true; btn.textContent = "Guardando…";
   try {
-    await api("validate", {sha, truth, chosen, items, regions: zonas, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value});
+    await api("validate", {sha, truth, chosen, items, regions: zonas, errores, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value});
   } catch (e) {
     aviso("No se guardó: " + e.message, true);     // el error queda visible junto al botón, no solo 5 s
     return;
