@@ -65,3 +65,8 @@ Al marcar zonas, se guarda la plantilla del emisor (RUC). En una factura nueva d
 4. Al guardar una factura con zonas, las pendientes del mismo emisor se recalculan de inmediato.
 Nunca se sobrescribe un valor: la zona es evidencia y candidato, el valor final lo decide la factura y tú.
 Pendiente (no hecho): aprender columnas de la tabla por plantilla (la zona de celda aún no se guarda como plantilla).
+
+## Sentido de Emisor y Dirección del emisor
+- Un nombre de emisor con estructura de dirección (empieza con AV./JR./CALLE…, o junta número, lote/manzana, urbanización, km, distrito-provincia-departamento) pierde peso en la votación: gana la lectura de otro motor que sí parezca nombre, aunque el motor «mejor» diga otra cosa.
+- Si el emisor es igual a la dirección del emisor, se busca entre las lecturas de los motores una que no se repita; si no hay, queda en «conflicto», con la confianza muy baja y un aviso en la factura.
+- Al guardar, si el emisor parece dirección o repite la dirección, el botón pide confirmar (segundo clic), igual que con campos críticos vacíos.

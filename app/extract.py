@@ -1,5 +1,6 @@
 """Del texto posicionado (o XML UBL) a campos normalizados de una factura peruana."""
 import datetime as dt
+import difflib
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
@@ -550,8 +551,37 @@ def parse_xml(data):
 
 
 # ---------------------------------------------------------------- controles de negocio
+# Marcadores de dirección física peruana: vía (AV., JR., CALLE…), número (NRO, Nº, S/N), lote/manzana, urbanización, km, piso/oficina…
+_VIA = r"(?:AV|AVDA|AVENIDA|JR|JIRON|CALLE|CA|PSJE?|PASAJE|ALAMEDA|MALECON|CARRETERA|CARR|PROLONG(?:ACION)?|OVALO|PLAZA)"
+_DIR_INICIO = re.compile(rf"^\s*{_VIA}\b\.?\s", re.I)
+_DIR_MARCAS = [re.compile(p, re.I) for p in (
+    rf"\b{_VIA}\b\.?\s+\S", r"\b(?:NRO|NUM|NUMERO|N[°º])\.?\s*\d", r"\bS/N\b", r"\b(?:MZ|MZA|MANZANA|LT|LOTE)\.?\s*[A-Z0-9]{1,4}\b",
+    r"\b(?:URB|URBANIZACION|AA\.?HH|ASOC|COOP|RESIDENCIAL|CONDOMINIO)\b\.?", r"\bKM\.?\s*\d", r"\b(?:DPTO|DEPARTAMENTO|OFC?|OFICINA|INT|PISO)\.?\s*\d",
+    r"\b(?:LIMA|CALLAO|AREQUIPA|CUSCO|TRUJILLO|PIURA)\b.*\b(?:LIMA|CALLAO|AREQUIPA|CUSCO|LA LIBERTAD|PIURA)\b", r"\b[A-Z]{3,}\s*-\s*[A-Z]{3,}\s*-\s*[A-Z]{3,}\b",
+    r"\b\d{2,5}\b.*\b(?:SAN|SANTA|SANTIAGO|MIRAFLORES|SURCO|ATE|LINCE|BARRANCO|CHORRILLOS|COMAS|CERCADO)\b")]
+
+
+def parece_direccion(texto):
+    """¿Esto tiene estructura de dirección física y no de nombre de empresa? Empieza con una vía (AV., JR., CALLE…) o junta dos o más marcas
+    de dirección (número, lote/manzana, urbanización, km, distrito-provincia-departamento)."""
+    t = " ".join(str(texto or "").upper().replace("Ñ", "N").split())
+    if len(t) < 6:
+        return False
+    return bool(_DIR_INICIO.match(t)) or sum(bool(m.search(t)) for m in _DIR_MARCAS) >= 2
+
+
+def mismo_texto(a, b, umbral=0.88):
+    """Dos textos casi iguales (ignora mayúsculas, signos y espacios)."""
+    na, nb = (re.sub(r"[^A-Z0-9]", "", str(x or "").upper()) for x in (a, b))
+    return bool(na and nb) and (na == nb or difflib.SequenceMatcher(None, na, nb).ratio() >= umbral)
+
+
 def validate(f, items=(), cuotas=()):
     issues = [f"Falta campo crítico: {k}" for k in CRITICAL if not f.get(k)]
+    if f.get("emisor") and parece_direccion(f["emisor"]):
+        issues.append("El emisor tiene estructura de dirección, no de nombre de empresa")
+    if f.get("emisor") and f.get("direccion_emisor") and mismo_texto(f["emisor"], f["direccion_emisor"]):
+        issues.append("El emisor y la dirección del emisor dicen lo mismo")
     for k in ("ruc_emisor", "ruc_receptor"):
         if f.get(k) and not valid_ruc(f[k]):
             issues.append(f"Dígito verificador inválido: {k}")

@@ -654,6 +654,18 @@ async function save() {
     aviso(`Campos críticos vacíos: ${empty.map(f => NAME[f]).join(", ")}. Si de verdad no existen en el documento, pulsa de nuevo para guardar; si no, complétalos.`, true);
     return;
   }
+  const dirRe = /^\s*(AV|AVDA|AVENIDA|JR|JIRON|JIRÓN|CALLE|CA|PSJE?|PASAJE|ALAMEDA|MALECON|MALECÓN|CARRETERA|CARR|PROLONG|OVALO|ÓVALO|PLAZA)\b\.?\s/i;
+  const marcas = t => [/\b(NRO|NUM|NÚMERO|NUMERO|N[°º])\.?\s*\d/i, /\bS\/N\b/i, /\b(MZ|MZA|MANZANA|LT|LOTE)\.?\s*[A-Z0-9]{1,4}\b/i, /\b(URB|URBANIZACI[OÓ]N|AA\.?HH|COOP|RESIDENCIAL)\b/i, /\bKM\.?\s*\d/i, /\b(DPTO|OFC?|OFICINA|INT|PISO)\.?\s*\d/i].filter(r => r.test(t)).length;
+  const norm = t => (t || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const problemas = [];
+  if (truth.emisor && (dirRe.test(truth.emisor) || marcas(truth.emisor) >= 2)) problemas.push("el emisor tiene estructura de dirección");
+  if (truth.emisor && truth.direccion_emisor && norm(truth.emisor) === norm(truth.direccion_emisor)) problemas.push("el emisor y su dirección son iguales");
+  if (problemas.length && confirmaVacios !== doc.sha + "|sentido") {
+    confirmaVacios = doc.sha + "|sentido";
+    $("save").textContent = "Sí, está bien: guardar así";
+    aviso(`Revisa: ${problemas.join("; ")}. El nombre del emisor no debe ser una dirección ni repetirla. Si de verdad es correcto, pulsa de nuevo para guardar.`, true);
+    return;
+  }
   syncItems();
   // una línea sin descripción ni montos no es una transacción: no se guarda como caja vacía
   const guardadas = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo);

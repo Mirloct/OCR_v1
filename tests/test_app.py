@@ -1150,6 +1150,27 @@ class EndToEnd(unittest.TestCase):
         self.assertGreater(si, base); self.assertLess(no["p"], base)
         self.assertTrue(any("zona aprendida" in w for w in no["motivos"]))
 
+    def test_issuer_name_must_not_be_an_address(self):
+        from app import ensemble, extract
+        for dir_ in ("AV. JAVIER PRADO ESTE 1234 URB. CAMACHO", "JR. LAMPA NRO 456 LIMA - LIMA - LIMA", "CALLE LOS PINOS MZ A LT 5", "Av. Arequipa 2020"):
+            self.assertTrue(extract.parece_direccion(dir_), dir_)
+        for nombre in ("INVERSIONES SAN MARTIN S.A.C.", "COMERCIAL LA AVENIDA E.I.R.L.", "BANCO DE CREDITO DEL PERU", "CORPORACION LINCE SAC"):
+            self.assertFalse(extract.parece_direccion(nombre), nombre)
+        self.assertTrue(extract.mismo_texto("AV. LIMA 123", "Av Lima 123."))
+        f = {"ruc_emisor": "20100070970", "emisor": "AV. LIMA NRO 123 URB. SOL", "direccion_emisor": "AV. LIMA NRO 123 URB. SOL"}
+        self.assertEqual(len([i for i in extract.validate(f) if "emisor" in i.lower() and ("dirección" in i)]), 2)
+        meta = {"a": {"family": "x", "prior": 0.9}, "b": {"family": "y", "prior": 0.5}}
+        res = {"a": {"fields": {"emisor": "AV. LIMA NRO 123 URB. SOL", "direccion_emisor": "AV. LIMA NRO 123 URB. SOL"}},
+               "b": {"fields": {"emisor": "FERRETERIA EL SOL SAC", "direccion_emisor": "AV. LIMA NRO 123 URB. SOL"}}}
+        out = ensemble.vote(res, meta, {})
+        self.assertEqual(out["emisor"]["value"], "FERRETERIA EL SOL SAC")          # gana la lectura con sentido aunque el motor «mejor» diga otra cosa
+        self.assertEqual(out["direccion_emisor"]["value"], "AV. LIMA NRO 123 URB. SOL")
+        solo = ensemble.vote({"a": res["a"]}, meta, {})                              # sin alternativa: queda en conflicto para revisión
+        self.assertEqual(solo["emisor"]["level"], "conflicto")
+        from app import confianza
+        c = confianza.evaluar(solo, {"a": res["a"]}, [], [], [], meta, {})["campos"]["emisor"]
+        self.assertLess(c["p"], 0.3)
+
     def test_run_history_and_excel_sheets(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

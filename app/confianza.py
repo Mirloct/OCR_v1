@@ -25,7 +25,7 @@ import re
 from decimal import Decimal
 
 from .ensemble import engine_weight
-from .extract import compare_key, parse_amount, valid_ruc
+from .extract import compare_key, mismo_texto, parece_direccion, parse_amount, valid_ruc
 
 ALTA, MEDIA = 0.85, 0.60
 FAM = {1: 0.70, 2: 0.92}
@@ -189,6 +189,13 @@ def _campo(f, v, meta, stats, values, issues, avisos, cuadra, results=None):
             why.append("subtotal + IGV no cuadra con el total")
         elif cuadra:
             a = min(1.0, a + 0.10)  # el cuadre aritmético es evidencia independiente
+    if f == "emisor" and parece_direccion(val):
+        x *= 0.2
+        why.append("el emisor tiene estructura de dirección, no de nombre")
+    if f in ("emisor", "direccion_emisor") and values.get("emisor") and values.get("direccion_emisor") \
+            and mismo_texto(values["emisor"], values["direccion_emisor"]):
+        x *= 0.3
+        why.append("el emisor y su dirección dicen lo mismo")
     if f in ("emisor", "receptor", "direccion_emisor"):
         letters = sum(c.isalpha() for c in str(val))
         if len(str(val)) < 3 or letters < 0.5 * len(str(val)):

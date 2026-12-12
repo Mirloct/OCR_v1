@@ -4,7 +4,7 @@ import statistics
 from decimal import Decimal
 from itertools import product
 
-from .extract import CRITICAL, FIELDS, compare_key, valid_ruc
+from .extract import CRITICAL, FIELDS, compare_key, mismo_texto, parece_direccion, valid_ruc
 
 MIN_DOCS_CHAMPION = 20
 
@@ -33,6 +33,8 @@ def vote(results, registry_meta, stats):
             w = engine_weight(eid, field, meta["prior"], stats)
             if field.startswith("ruc") and not valid_ruc(key):
                 w *= 0.2
+            if field in ("emisor", "receptor") and parece_direccion(raw):
+                w *= 0.1   # un nombre no puede tener estructura de dirección, diga lo que diga el modelo
             g = groups.setdefault(key, {"value": raw, "families": {}, "engines": [], "best": 0})
             g["engines"].append(eid)
             g["families"][meta["family"]] = max(w, g["families"].get(meta["family"], 0))
@@ -64,7 +66,36 @@ def vote(results, registry_meta, stats):
                       "alternatives": [{"value": g["value"], "engines": g["engines"]}
                                        for g in ranked if g is not top]}
     _reconcile(out)
+    _sentido(out)
     return out
+
+
+def _promover(out, k, alt):
+    out[k]["alternatives"] = [a for a in out[k]["alternatives"] if a is not alt] + [{"value": out[k]["value"], "engines": out[k]["support"]}]
+    out[k].update(value=alt["value"], support=alt["engines"], level="sentido")
+
+
+def _sentido(out):
+    """El emisor es un nombre y la dirección del emisor es otra cosa: si el valor elegido no tiene sentido, se busca entre las
+    lecturas de los motores una que sí lo tenga; si no existe, queda marcado en conflicto para que lo revises."""
+    em, dr = out.get("emisor"), out.get("direccion_emisor")
+    if not em or em["value"] is None or em["level"] == "xml":
+        return
+    mal = lambda v: parece_direccion(v) or (dr and dr["value"] and mismo_texto(v, dr["value"]))
+    if mal(em["value"]):
+        alt = next((a for a in em["alternatives"] if not mal(a["value"])), None)
+        if alt:
+            _promover(out, "emisor", alt)
+        else:
+            em["level"] = "conflicto"
+            em["sentido"] = "parece una dirección o repite la dirección del emisor"
+    if dr and dr["value"] and dr["level"] != "xml" and mismo_texto(em["value"], dr["value"]):
+        alt = next((a for a in dr["alternatives"] if not mismo_texto(em["value"], a["value"])), None)
+        if alt:
+            _promover(out, "direccion_emisor", alt)
+        else:
+            dr["level"] = "conflicto"
+            dr["sentido"] = "repite el nombre del emisor"
 
 
 def _reconcile(out):
