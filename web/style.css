@@ -109,3 +109,4 @@ td.dif{color:#b3261e;font-weight:600}
 .cand.zona small,.cand.leido small{color:#1769aa}
 
 #docs tr.sel{background:#eaf3fb}#docs input[type=checkbox]{width:16px;height:16px;cursor:pointer}
+#fallo{position:fixed;top:0;left:0;right:0;z-index:99;background:#b3261e;color:#fff;padding:10px 24px;font:14px system-ui}#fallo[hidden]{display:none}

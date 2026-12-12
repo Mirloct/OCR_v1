@@ -671,3 +671,5 @@ $("save").onclick = guard(save);
 try { $("reviewer").value = localStorage.getItem("reviewer") || ""; } catch {}
 $("reviewer").onchange = e => { try { localStorage.setItem("reviewer", e.target.value); } catch {} };
 guard(refresh)();
+// Autocomprobación: si llegó hasta aquí, todos los botones quedaron conectados. El vigilante de index.html avisa si no.
+window.__listo = ["save", "next", "prev", "additem", "purge", "cmpclose"].every(id => typeof $(id).onclick === "function");

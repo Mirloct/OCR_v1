@@ -39,7 +39,7 @@ def attachment(blob, ext, tag="", core=None):
     if core:
         core.actividad("exportar", f"Exportado «{path.name}» (también guardado en la carpeta outputs)")
     return [("Content-Disposition", f"attachment; filename={path.name}")]
-STATIC = {"/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+STATIC = {"/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"), "/vigia.js": ("vigia.js", "text/javascript")}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -193,6 +193,11 @@ def make_handler(core, token):
                     core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
                                   data.get("note", ""), background=True, items=data.get("items"), regions=data.get("regions"),
                                   segundos=data.get("segundos"))
+                    return self.send(200, {"ok": True})
+                if url.path == "/api/error_pagina":  # la propia página avisa si algo falló al cargar o al usarse
+                    core.diag.event("error_pagina", mensaje=str(data.get("mensaje", ""))[:300], donde=str(data.get("donde", ""))[:200],
+                                    agente=str(data.get("agente", ""))[:120])
+                    core.actividad("aviso", "La página tuvo un error al cargar: " + str(data.get("mensaje", ""))[:160] + " (Ctrl+F5; si sigue, avisar)")
                     return self.send(200, {"ok": True})
                 if url.path == "/api/zona":
                     return self.send(200, {"zonas": core.zona(data["sha"], {data["field"]: {"p": data["page"], "box": data["box"]}})})

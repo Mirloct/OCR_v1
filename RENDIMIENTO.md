@@ -34,3 +34,12 @@ Se probó con 200 facturas (cada guardado < 0,3 s en el servidor). Se hizo más 
 ### Causa real del botón de guardar que no respondía
 
 Desde que se agregó el cuadro «Comparar facturas repetidas», su HTML quedó después de `<script src="/app.js">`. Al iniciar, `app.js` buscaba el botón «Cerrar» de ese cuadro, no lo encontraba y la carga se cortaba con un error: lo que venía después (incluido «Guardar validación y seguir», «Agregar línea», «Limpiar») nunca se conectaba. Ahora todo el HTML va antes del script y hay un test que lo verifica (todos los elementos que usa `app.js` existen, y el script va al final). Se probó en Chrome real con el procesamiento en curso: guardó 6 facturas seguidas y avanzó a la siguiente.
+
+### Diagnóstico final: fallos de carga de la página (no dependen de cuántos archivos haya)
+
+El fallo del botón de guardar no tenía relación con el número de facturas: era un error al iniciar la página que se repetía igual con 1 o con 200. Para que no vuelva a pasar sin que se note:
+
+- `web/vigia.js` (script aparte, que corre aunque `app.js` falle) muestra una **franja roja** arriba si la página no terminó de iniciar y registra el error en `data/logs/app.log` y en el menú de actividad.
+- `app.js` se marca como listo (`window.__listo`) solo si todos los botones clave quedaron conectados.
+- Tests: todos los elementos que usa `app.js` existen en `index.html`; el script va al final; un Chrome real (si hay) carga la página sin errores y queda lista; un error de la página llega al registro.
+- Con 200 facturas, el guardado tardó < 0,3 s en el servidor; la carga masiva afecta la velocidad, no este tipo de fallo.

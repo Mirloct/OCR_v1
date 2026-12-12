@@ -1,6 +1,7 @@
 """Pruebas. Ejecutar: python -m unittest discover -s tests -v"""
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -960,6 +961,46 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(faltan, set(), "app.js usa elementos que no existen en index.html")
         i = html.index('<script src="/app.js">')
         self.assertEqual(re.findall(r'id="([^"]+)"', html[i:]), [], "todo el HTML debe ir antes del script")
+
+    def test_real_browser_loads_without_errors_and_buttons_are_wired(self):
+        """Prueba con un Chrome real (se omite si no hay): la página carga sin errores, queda marcada como lista y un fallo se avisa."""
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("sin playwright")
+        chrome = next((c for c in ("/usr/bin/google-chrome", "/usr/bin/chromium") if os.path.exists(c)), None)
+        if not chrome:
+            self.skipTest("sin Chrome")
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            for n, d, _ in make_samples.build()[:3]:
+                core.add(n, d)
+            srv = server.serve(core, 0)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            url = f"http://127.0.0.1:{srv.server_address[1]}/"
+            with sync_playwright() as p:
+                b = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+                pg = b.new_page()
+                errs = []
+                pg.on("pageerror", lambda e: errs.append(str(e)))
+                pg.goto(url); pg.wait_for_function("window.__listo === true", timeout=15000)
+                self.assertEqual(errs, [])
+                self.assertTrue(pg.locator("#fallo").is_hidden())
+                b.close()
+            srv.shutdown()
+
+    def test_page_error_is_logged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            srv = server.serve(core, 0)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            port = srv.server_address[1]
+            import re, urllib.request
+            tok = re.search(r'name="token" content="([^"]+)"', urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()).group(1)
+            r = urllib.request.Request(f"http://127.0.0.1:{port}/api/error_pagina", data=json.dumps({"mensaje": "x is null", "donde": "app.js:629"}).encode(), headers={"X-Token": tok})
+            self.assertTrue(json.loads(urllib.request.urlopen(r).read())["ok"])
+            self.assertTrue(any("La página tuvo un error" in a["texto"] for a in core.actividad_lista()))
+            srv.shutdown()
 
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
