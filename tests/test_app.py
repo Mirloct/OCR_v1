@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -921,6 +922,33 @@ class EndToEnd(unittest.TestCase):
             nat["fields"]["total"] = None                                               # campo clave faltante: sí se lee con imagen
             core.q("INSERT OR REPLACE INTO results VALUES(?,?,?,?,NULL)", (sha, "texto_nativo", 2.0, json.dumps(nat)))
             self.assertFalse(core._omitir_por_modo_rapido(sha, "pdf", "ppocr_v6"))
+
+    def test_estimated_time_of_current_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            self.assertIsNone(core.tiempos()["total_estimado"])             # sin ejecución en curso
+            ss = make_samples.build()
+            a = core.add(ss[0][0], ss[0][1])[0]["sha"]
+            gate = threading.Event()
+            visto = []
+
+            def lento(sha, kind, eid):
+                gate.wait(10)
+                core._mark(sha, eid)
+            core.run_one = lento
+            n = core.enqueue([a])
+            t = core.tiempos()
+            self.assertGreater(n, 0)
+            self.assertGreater(t["restante"], 0)                            # usa los tiempos típicos antes de medir nada
+            self.assertGreaterEqual(t["total_estimado"], t["restante"])
+            self.assertIn("total_estimado", core.progreso())
+            gate.set(); core.wait()
+            fin = core.tiempos()
+            self.assertIsNone(fin["total_estimado"])                        # terminó: ya no hay estimado
+            self.assertIsNotNone(fin["ultima"])                             # y queda la duración de la última ejecución
+            core._t_eng["ppocr_v6"] = [100.0, 10]                           # lo medido reemplaza al valor típico
+            core._pend_eng["ppocr_v6"] = 3; core._inicio = time.time()
+            self.assertAlmostEqual(core.tiempos()["restante"], 30, delta=1)
 
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:

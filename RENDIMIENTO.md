@@ -22,3 +22,11 @@ Los motores de imagen (PP-OCR, PP-OCR realce, EasyOCR, docTR) tardan segundos po
 - Con el modo activo, un motor de imagen se omite **solo** si el documento es PDF, el texto nativo ya dio los 6 campos clave (número, RUC emisor, RUC receptor, fecha, moneda, total) y no tiene observaciones.
 - Nunca se omite el texto nativo, ni nada en XML/Excel/imágenes, ni en facturas ya revisadas. Si falta un campo clave, los motores de imagen leen como siempre.
 - Cada omisión queda en el registro de diagnóstico (`motor_omitido_rapido`). Los modelos siguen activos y disponibles; para leer un documento con todos, desactiva el modo y usa «Reprocesar».
+
+## Tiempo estimado de la ejecución actual
+
+El primer KPI de «Ingesta» (y la barra de avance) muestra el tiempo estimado total de la ejecución en curso, cuánto va y cuánto falta. Se calcula con las tareas pendientes de cada motor × lo que ese motor tarda en tu equipo (medido en esta misma sesión; antes de medir usa valores típicos). Al terminar, el KPI muestra la duración de la última ejecución. Lo cancelado no entra en el promedio.
+
+## «Guardar validación y seguir»
+
+Se probó con 200 facturas (cada guardado < 0,3 s en el servidor). Se hizo más robusto: si falta el revisor, si la factura aún no tiene lectura o si el guardado falla, el motivo queda escrito junto al botón (antes era un aviso de 5 s o no se mostraba nada). La confirmación de «campos críticos vacíos» ya no usa `confirm()` del navegador, que puede bloquearse y dejar el botón sin respuesta: ahora el botón cambia a «Sí, no existen: guardar así».

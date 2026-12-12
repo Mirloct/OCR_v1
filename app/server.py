@@ -93,11 +93,11 @@ def make_handler(core, token):
                 name, ctype = STATIC[path]
                 return self.send(200, (ROOT / "web" / name).read_bytes(), ctype)
             if path == "/api/progress":  # consulta barata para la barra de avance (sin recalcular la tabla)
-                return self.send(200, {**core.progress, "rev": core.rev_user + core.rev_work})
+                return self.send(200, {**core.progreso(), "rev": core.rev_user + core.rev_work})
             if path == "/api/state":
                 docs, ranking = core.summary_cached()
                 return self.send(200, {
-                    "docs": docs, "ranking": ranking, "progress": core.progress, "notes": core.notes,
+                    "docs": docs, "ranking": ranking, "progress": core.progreso(), "notes": core.notes,
                     "fields": FIELDS, "critical": CRITICAL, "aprendizaje": core.learning_summary(),
                     "conocimiento": core.estado_conocimiento(),
                     "engines": [{"id": i, "label": e.label, "available": core.avail[i][0],

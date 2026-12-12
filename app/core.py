@@ -44,6 +44,12 @@ class Core:
                              for n in ("extract.py", "engines.py", "ingest.py"))
         self.progress = {"total": 0, "done": 0, "current": "", "errors": 0}
         self.cancel = threading.Event()
+        # tiempo estimado de la ejecución actual: lo que falta por motor × lo que tarda cada motor (medido en esta máquina)
+        self._t_lock = threading.Lock()
+        self._t_eng = {}                 # motor → [segundos acumulados, tareas]
+        self._pend_eng = Counter()       # motor → tareas por hacer en la ejecución actual
+        self._inicio = None              # instante en que empezó la ejecución actual
+        self._ultima = None              # duración de la última ejecución terminada (segundos)
         self.page_cache = OrderedDict()
         self.rev_user = self.rev_work = 0  # cambios hechos por la persona / por el procesamiento (para no recalcular de más)
         self._sum = None
@@ -225,6 +231,11 @@ class Core:
                                     self.config, len(tasks))
             self.progress["total"] += len(tasks)
             self.cancel.clear()
+        with self._t_lock:
+            if tasks and (self._inicio is None or not self._pend_eng):
+                self._inicio = time.time()
+            for t in tasks:
+                self._pend_eng[t[2]] += 1
         for t in tasks:
             self.queued.add((t[0], t[2]))
             self.queue.put(t)
@@ -296,21 +307,59 @@ class Core:
     def _worker(self):
         while True:
             sha, kind, eid = self.queue.get()
+            t0, ejecutada = time.perf_counter(), False
             try:
                 if not self.cancel.is_set() and self.q("SELECT 1 FROM docs WHERE sha=?", (sha,)):
                     row = self.q("SELECT name FROM docs WHERE sha=?", (sha,))
                     self.progress["current"] = f"{self.registry[eid].label} → {row[0][0]}"
                     self.run_one(sha, kind, eid)
+                    ejecutada = True
             except Exception as e:
                 self.diag.event("error_interno", sha=sha, error=self.diag.error_info(e))
             finally:
                 self.queued.discard((sha, eid))
+                self._medir(eid, time.perf_counter() - t0, ejecutada)
                 self.progress["done"] += 1
                 if self.progress["done"] >= self.progress["total"]:
                     self.progress["current"] = ""
                     self.diag.end_run(self.progress["errors"], self.cancel.is_set())
                     self.refresh_report()
                 self.queue.task_done()
+
+    # segundos típicos por tarea mientras esta máquina aún no mide nada (se reemplazan por lo medido)
+    SEG_INICIALES = {"xml_ubl": 0.1, "tabla": 0.1, "texto_nativo": 0.3, "ppocr_v6": 5.0, "ppocr_v6_realce": 4.0,
+                     "easyocr": 8.0, "doctr": 6.0}
+
+    def _medir(self, eid, seg, ejecutada=True):
+        with self._t_lock:
+            if ejecutada:  # lo cancelado o quitado no cuenta como lo que tarda un motor
+                t = self._t_eng.setdefault(eid, [0.0, 0])
+                t[0] += seg
+                t[1] += 1
+            if self._pend_eng[eid] > 0:
+                self._pend_eng[eid] -= 1
+            if not any(self._pend_eng.values()) and self._inicio:
+                self._ultima = time.time() - self._inicio
+                self._inicio = None
+                self._pend_eng.clear()
+
+    def tiempos(self):
+        """Tiempo estimado de la ejecución actual: transcurrido + lo que falta (tareas pendientes por motor × promedio
+        medido de ese motor; con un solo procesador de tareas se suman). None si no hay ejecución en curso."""
+        with self._t_lock:
+            if not self._inicio or not any(self._pend_eng.values()):
+                return {"transcurrido": None, "restante": None, "total_estimado": None, "ultima": self._ultima}
+            medidos = {e: v[0] / v[1] for e, v in self._t_eng.items() if v[1]}
+            for e in self._pend_eng:
+                if e not in medidos:
+                    medidos[e] = self.SEG_INICIALES.get(e, 60.0 if self.registry.get(e) and self.registry[e].heavy else 3.0)
+            falta = sum(n * medidos[e] for e, n in self._pend_eng.items() if n > 0)
+            hecho = time.time() - self._inicio
+            return {"transcurrido": round(hecho), "restante": round(falta), "total_estimado": round(hecho + falta),
+                    "ultima": self._ultima}
+
+    def progreso(self):
+        return {**self.progress, **self.tiempos()}
 
     # ---------- diagnóstico
     def analysis(self):

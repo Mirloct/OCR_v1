@@ -146,7 +146,7 @@ function renderConocimiento() {
 function renderDocs() {
   const d = state.docs;
   const kpi = (v, t) => el("div", {class: "kpi"}, el("b", {text: v}), el("span", {class: "muted", text: t}));
-  $("kpis").replaceChildren(kpi(d.length, "archivos"), kpi(d.filter(x => x.status === "validado").length, "revisadas ✓"),
+  $("kpis").replaceChildren(Object.assign(kpi("—", ""), {id: "kpieta", hidden: true}), kpi(d.length, "archivos"), kpi(d.filter(x => x.status === "validado").length, "revisadas ✓"),
     kpi(d.filter(x => x.status === "pendiente").length, "por revisar"),
     kpi(d.filter(x => x.nivel_conf === "alta").length, "confianza alta (OCR)"),
     kpi(d.filter(x => x.nivel_conf === "media").length, "confianza media"),
@@ -154,6 +154,7 @@ function renderDocs() {
     kpi(d.filter(x => x.conflicts).length, "con campos en conflicto"),
     kpi(d.filter(x => x.is_copy).length, "copias de otra factura"),
     kpi(d.filter(x => x.status === "error" || x.status === "fallido").length, "no se pudieron leer"));
+  pintarEta(state.progress);
   renderFiltros(d);
   const shown = d.filter(pasaFiltros);
   for (const k of [...seleccion]) if (!d.some(x => x.sha === k)) seleccion.delete(k);
@@ -195,10 +196,21 @@ function renderModels() {
 let sondeo = null, ultimaCompleta = 0, doneVisto = -1;
 // Mientras se procesa solo se consulta el avance (barato). La tabla completa se rehace como mucho cada 8 s y solo si hubo avance:
 // con muchas facturas, rehacerla cada segundo dejaba la página y el servidor ocupados.
+const dur = s => s === null || s === undefined ? "—" : s < 60 ? `${Math.max(1, Math.round(s))} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${String(Math.round(s % 3600 / 60)).padStart(2, "0")} min`;
+// KPI «tiempo estimado de la ejecución actual»: transcurrido + lo que falta según lo que tarda cada motor en esta máquina
+function pintarEta(p) {
+  const k = $("kpieta"); if (!k) return;
+  const run = p.total_estimado !== null && p.total_estimado !== undefined && p.done < p.total;
+  k.hidden = !run && (p.ultima === null || p.ultima === undefined);
+  k.querySelector("b").textContent = run ? dur(p.total_estimado) : dur(p.ultima);
+  k.querySelector("span").textContent = run ? `tiempo estimado de la ejecución actual · va ${dur(p.transcurrido)}, faltan ~${dur(p.restante)}` : "duración de la última ejecución";
+}
+const textoProgreso = (p, extra) => `${p.done}/${p.total} · ${p.current}${extra}` + (p.restante ? ` · faltan ~${dur(p.restante)} (total ~${dur(p.total_estimado)})` : "");
 async function sondear() {
   const p = await api("progress");
   $("bar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
-  $("ptext").textContent = `${p.done}/${p.total} · ${p.current}${p.total - p.done > 1 ? " · en cola: " + (p.total - p.done - 1) : ""}`;
+  $("ptext").textContent = textoProgreso(p, p.total - p.done > 1 ? " · en cola: " + (p.total - p.done - 1) : "");
+  pintarEta(p);
   if (p.done >= p.total || (p.done !== doneVisto && Date.now() - ultimaCompleta > 8000)) return refresh();
   sondeo = setTimeout(() => sondear().catch(e => toast(e.message)), 1500);
 }  // un solo ciclo de consulta aunque se encolen varias carpetas seguidas
@@ -209,7 +221,8 @@ async function refresh() {
   const p = state.progress, running = p.done < p.total;
   $("progress").hidden = !running;
   $("bar").style.width = (p.total ? 100 * p.done / p.total : 0) + "%";
-  $("ptext").textContent = `${p.done}/${p.total} · ${p.current}${p.total - p.done > 0 ? " · en cola: " + (p.total - p.done - 1) : ""}`;
+  $("ptext").textContent = textoProgreso(p, p.total - p.done > 0 ? " · en cola: " + (p.total - p.done - 1) : "");
+  pintarEta(p);
   if (running) { busy = true; ultimaCompleta = Date.now(); doneVisto = p.done; sondeo = setTimeout(() => sondear().catch(e => toast(e.message)), 1500); }
   else if (busy) {
     busy = false;
@@ -352,6 +365,7 @@ function tab_silent() {
 async function load(sha) {
   doc = await api("doc/" + sha);
   page = 1; touched = false; inicioRevision = Date.now();
+  confirmaVacios = null; $("save").textContent = "Guardar validación y seguir"; $("saved").style.color = "";
   $("pick").value = sha; $("saved").textContent = ""; $("note").value = doc.validation?.note || "";
   regions = JSON.parse(JSON.stringify(doc.validation?.regions || {})); zonaActiva = null; $("stage").classList.remove("marcando");
   showPage(); renderFields(); pintarZonas();
@@ -532,27 +546,49 @@ function renderFields() {
   t.onchange = showT; showT();
 }
 
+let confirmaVacios = null;   // sha para el que ya se aceptó guardar con campos críticos vacíos (sin usar confirm(): el navegador puede bloquearlo)
+function aviso(msg, malo) { $("saved").textContent = msg; $("saved").style.color = malo ? "#b3261e" : ""; toast(msg); }
 async function save() {
-  if (!doc || !Object.keys(doc.results).length) return;
-  if (!$("reviewer").value.trim()) { toast("Escribe tu nombre en «Revisor»"); $("reviewer").focus(); return; }
+  if (!doc) { aviso("Abre primero una factura", true); return; }
+  if (!Object.keys(doc.results).length) { aviso("Esta factura aún no tiene lectura de ningún motor: espera a que termine de procesarse (o usa «Reprocesar este»).", true); return; }
+  if (!$("reviewer").value.trim()) { aviso("Escribe tu nombre en «Revisor» para guardar", true); $("reviewer").focus(); return; }
   const truth = {}, chosen = {};
   for (const i of document.querySelectorAll("#fields input[data-field]")) {
     truth[i.dataset.field] = i.value.trim() || null;
     if (i.dataset.engine) chosen[i.dataset.field] = i.dataset.engine;
   }
   const empty = state.critical.filter(f => !truth[f]);
-  if (empty.length && !confirm(`Campos críticos vacíos: ${empty.map(f => NAME[f]).join(", ")}.\n¿Confirmas que no existen en el documento?`)) return;
+  if (empty.length && confirmaVacios !== doc.sha) {
+    confirmaVacios = doc.sha;
+    $("save").textContent = "Sí, no existen: guardar así";
+    aviso(`Campos críticos vacíos: ${empty.map(f => NAME[f]).join(", ")}. Si de verdad no existen en el documento, pulsa de nuevo para guardar; si no, complétalos.`, true);
+    return;
+  }
   syncItems();
   // una línea sin descripción ni montos no es una transacción: no se guarda como caja vacía
   const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo);
   if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
   const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => truth[f]));  // una zona sin valor no enseña nada
-  await api("validate", {sha: doc.sha, truth, chosen, items, regions: zonas, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value});
+  const btn = $("save"), sha = doc.sha;
+  btn.disabled = true; btn.textContent = "Guardando…";
+  try {
+    await api("validate", {sha, truth, chosen, items, regions: zonas, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value});
+  } catch (e) {
+    aviso("No se guardó: " + e.message, true);     // el error queda visible junto al botón, no solo 5 s
+    return;
+  } finally {
+    btn.disabled = false; btn.textContent = "Guardar validación y seguir"; confirmaVacios = null;
+  }
   touched = false;
-  await refresh();
-  const next = colaRevision().find(d => d.status === "pendiente" && d.sha !== doc.sha);  // la más desconfiable que quede
-  toast("Validación guardada" + (next ? "" : ". No quedan pendientes."));
-  await load(next ? next.sha : doc.sha);
+  aviso("Validación guardada");
+  try {
+    await refresh();
+    const next = colaRevision().find(d => d.status === "pendiente" && d.sha !== sha);  // la más desconfiable que quede
+    toast("Validación guardada" + (next ? "" : ". No quedan pendientes."));
+    await load(next ? next.sha : sha);
+  } catch (e) {
+    aviso("Validación guardada, pero no se pudo pasar a la siguiente: " + e.message);
+  }
 }
 
 const guard = fn => (...a) => Promise.resolve(fn(...a)).catch(e => toast(e.message));
