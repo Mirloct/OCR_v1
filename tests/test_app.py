@@ -950,6 +950,17 @@ class EndToEnd(unittest.TestCase):
             core._pend_eng["ppocr_v6"] = 3; core._inicio = time.time()
             self.assertAlmostEqual(core.tiempos()["restante"], 30, delta=1)
 
+    def test_ui_script_loads_last_and_every_element_it_needs_exists(self):
+        """Regresión: un <dialog> puesto DESPUÉS del <script> hacía fallar app.js al iniciar y dejaba el botón de guardar sin conectar."""
+        import re
+        web = Path(__file__).resolve().parent.parent / "web"
+        html, js = (web / "index.html").read_text(encoding="utf-8"), (web / "app.js").read_text(encoding="utf-8")
+        ids = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', js)) - {"kpieta"}      # kpieta se crea al dibujar los KPI
+        faltan = ids - set(re.findall(r'id="([^"]+)"', html))
+        self.assertEqual(faltan, set(), "app.js usa elementos que no existen en index.html")
+        i = html.index('<script src="/app.js">')
+        self.assertEqual(re.findall(r'id="([^"]+)"', html[i:]), [], "todo el HTML debe ir antes del script")
+
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

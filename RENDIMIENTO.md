@@ -30,3 +30,7 @@ El primer KPI de «Ingesta» (y la barra de avance) muestra el tiempo estimado t
 ## «Guardar validación y seguir»
 
 Se probó con 200 facturas (cada guardado < 0,3 s en el servidor). Se hizo más robusto: si falta el revisor, si la factura aún no tiene lectura o si el guardado falla, el motivo queda escrito junto al botón (antes era un aviso de 5 s o no se mostraba nada). La confirmación de «campos críticos vacíos» ya no usa `confirm()` del navegador, que puede bloquearse y dejar el botón sin respuesta: ahora el botón cambia a «Sí, no existen: guardar así».
+
+### Causa real del botón de guardar que no respondía
+
+Desde que se agregó el cuadro «Comparar facturas repetidas», su HTML quedó después de `<script src="/app.js">`. Al iniciar, `app.js` buscaba el botón «Cerrar» de ese cuadro, no lo encontraba y la carga se cortaba con un error: lo que venía después (incluido «Guardar validación y seguir», «Agregar línea», «Limpiar») nunca se conectaba. Ahora todo el HTML va antes del script y hay un test que lo verifica (todos los elementos que usa `app.js` existen, y el script va al final). Se probó en Chrome real con el procesamiento en curso: guardó 6 facturas seguidas y avanzó a la siguiente.
