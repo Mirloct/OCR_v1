@@ -110,3 +110,7 @@ td.dif{color:#b3261e;font-weight:600}
 
 #docs tr.sel{background:#eaf3fb}#docs input[type=checkbox]{width:16px;height:16px;cursor:pointer}
 #fallo{position:fixed;top:0;left:0;right:0;z-index:99;background:#b3261e;color:#fff;padding:10px 24px;font:14px system-ui}#fallo[hidden]{display:none}
+.celdasel{display:flex;gap:4px;align-items:flex-start}
+.celdabtn{border:1px solid var(--line);background:#fff;border-radius:4px;cursor:pointer;font-size:12px;padding:2px 5px;color:var(--muted);white-space:nowrap}
+.celdabtn.disc{border-color:#e08a00;background:#fff4de;color:#8a5200;font-weight:600}
+.candmenu{position:absolute;z-index:50;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px #0003;padding:8px;display:flex;flex-direction:column;gap:5px;max-width:390px;max-height:60vh;overflow:auto}

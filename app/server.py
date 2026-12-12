@@ -105,7 +105,7 @@ def make_handler(core, token):
                                 for i, e in core.registry.items()]})
             parts = path.strip("/").split("/")
             if len(parts) == 3 and parts[1] == "doc":
-                doc = core.document(parts[2])
+                doc = core.document(parts[2], celdas=True)
                 return self.send(200 if doc else 404, doc or {"error": "No existe"})
             if len(parts) == 4 and parts[1] == "page" and parts[3].isdigit():
                 doc = core.q("SELECT kind FROM docs WHERE sha=?", (parts[2],))
@@ -200,6 +200,8 @@ def make_handler(core, token):
                                     agente=str(data.get("agente", ""))[:120])
                     core.actividad("aviso", "La página tuvo un error al cargar: " + str(data.get("mensaje", ""))[:160] + " (Ctrl+F5; si sigue, avisar)")
                     return self.send(200, {"ok": True})
+                if url.path == "/api/zona_celda":
+                    return self.send(200, core.zona_celda(data["sha"], data["page"], data["box"], data["columna"]))
                 if url.path == "/api/zona":
                     return self.send(200, {"zonas": core.zona(data["sha"], {data["field"]: {"p": data["page"], "box": data["box"]}})})
                 if url.path == "/api/aprendizaje_respaldo":  # reincorporar el respaldo guardado fuera del proyecto

@@ -1054,6 +1054,46 @@ class EndToEnd(unittest.TestCase):
             core._sum = None
             self.assertEqual(sorted(core.summary_cached()[0], key=lambda r: r["sha"]), sorted(full, key=lambda r: r["sha"]))
 
+    def test_cell_candidates_come_from_every_engine_and_zone_reads_a_cell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".pdf"))
+            sha = core.add(nombre, data)[0]["sha"]
+            core.enqueue([sha]); core.wait()
+            d = core.document(sha, celdas=True)
+            self.assertEqual(len(d["items_cand"]), len(d["items"]))
+            for fila in d["items_cand"]:
+                self.assertEqual(set(fila), set(core.COLUMNAS))
+            self.assertNotIn("items_cand", core.document(sha))                  # el resumen no paga este cálculo
+            # candidatos sintéticos: dos motores que discrepan en el importe de la línea 1
+            res = {"a": {"items": [{"descripcion": "SERVICIO X", "importe": "10.00"}]}, "b": {"items": [{"descripcion": "SERVICIO X", "importe": "100.00"}]},
+                   "c": {"items": [{"descripcion": "SERVICIO X", "importe": "10"}]}}
+            cand = core._candidatos_celdas([{"descripcion": "SERVICIO X", "importe": "10.00"}], res)
+            self.assertEqual(sorted(len(o["engines"]) for o in cand[0]["importe"]), [1, 2])   # «10.00» y «10» son lo mismo
+            self.assertEqual(len(cand[0]["descripcion"]), 1)
+            with self.assertRaises(ValueError):
+                core.zona_celda(sha, 1, [0.1, 0.1, 0.5, 0.2], "no_existe")
+            r = core.zona_celda(sha, 1, [0, 0, 1, 1], "importe")                # toda la página: algún motor lee algo
+            self.assertIn("motores", r)
+
+    def test_run_history_and_excel_sheets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".xml"))
+            sha = core.add(nombre, data)[0]["sha"]
+            core.enqueue([sha]); core.wait()
+            runs = core.ejecuciones()
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(runs[0]["documentos"], 1)
+            self.assertGreater(runs[0]["tareas"], 0)
+            self.assertIn("xml_ubl", runs[0]["motores"])
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(export.xlsx(core)))
+            self.assertIn("Ejecuciones", wb.sheetnames); self.assertIn("Ejecuciones_motores", wb.sheetnames)
+            self.assertEqual(wb["Ejecuciones"].max_row, 2)
+            core.delete(learning=False)
+            self.assertEqual(len(core.ejecuciones()), 1)                          # «Limpiar facturas» no borra el historial
+
     def test_queue_runs_batches_in_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

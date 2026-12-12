@@ -195,6 +195,14 @@ def xlsx(core):
                               "exactitud", "exactitud_critica", "limite_inferior_95", "seg_mediana"],
           ([r["engine"], r["docs"], r["n"], r["ok"], r["wrong"], r["missed"], r["accuracy"],
             r["critical_accuracy"], r["critical_low"], r["median_seconds"]] for r in ranking["table"]))
+    runs = core.ejecuciones(50)
+    sheet("Ejecuciones", ["inicio", "fin", "duracion_min", "duracion_s", "documentos", "tareas", "seg_por_documento", "estimado_inicial_s", "error_estimado_pct"],
+          ([r["inicio"], r["fin"], round(r["duracion_s"] / 60, 1), r["duracion_s"], r["documentos"], r["tareas"], r["por_documento_s"], r["estimado_inicial_s"],
+            round(100 * (r["estimado_inicial_s"] - r["duracion_s"]) / r["duracion_s"]) if r["estimado_inicial_s"] and r["duracion_s"] else None] for r in runs))
+    sheet("Ejecuciones_motores", ["inicio", "motor", "tareas", "segundos_totales", "seg_medio_por_tarea", "porcentaje_del_tiempo"],
+          ([r["inicio"], e, m["tareas"], m["segundos"], m["medio_s"],
+            round(100 * m["segundos"] / max(1e-9, sum(x["segundos"] for x in r["motores"].values())), 1)]
+           for r in runs for e, m in sorted(r["motores"].items(), key=lambda kv: -kv[1]["segundos"])))
     sheet("Transcripcion", ["archivo", "motor", "texto"],
           ([d["name"], eid, r["text"]] for d in docs for eid, r in d["results"].items()))
     sheet("Errores", ["archivo", "motor", "error"],

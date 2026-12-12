@@ -437,11 +437,43 @@ const syncItems = () => document.querySelectorAll("#items [data-item]").forEach(
 const celda = (n, campo, i, ancho, ayuda) => el("input", {class: "numitem", "data-item": n, "data-campo": campo, value: i[campo] ?? "", title: ayuda,
   "aria-label": campo.replace("_", " ") + " de la línea " + (n + 1), style: `width:${ancho}`, inputmode: ["cantidad", "valor_unitario", "importe"].includes(campo) ? "decimal" : "text",
   oninput: () => { touched = true; }});
+// ---- elegir, celda por celda, lo que dice la factura entre lo que leyó cada motor (o marcarlo en la imagen)
+const CELDAS = {cantidad: "Cantidad", unidad: "Unidad", codigo: "Código", descripcion: "Descripción", valor_unitario: "V. unitario", importe: "Importe"};
+function menuCelda(btn, n, campo) {
+  document.querySelectorAll(".candmenu").forEach(m => m.remove());
+  syncItems();
+  const c = (work[n]._c || {})[campo] || [], actual = work[n][campo];
+  const menu = el("div", {class: "candmenu"},
+    el("div", {class: "muted", text: `${CELDAS[campo]} · línea ${n + 1}: elige lo que dice la factura`}),
+    ...(c.length ? c.map(o => el("button", {type: "button", class: "cand" + (String(actual ?? "") === o.value ? " sel" : ""), onclick: () => {
+      work[n][campo] = o.value; touched = true; menu.remove(); renderItems();
+    }}, el("span", {text: o.value}), el("small", {text: o.engines.map(label).join(", ")}))) : [el("div", {class: "muted", text: "Ningún motor leyó este dato en esta línea."})]),
+    el("button", {type: "button", class: "btn ghost", text: "▭ Marcarlo en la imagen", onclick: () => { menu.remove(); activarZonaCelda(n, campo); }}));
+  document.body.append(menu);
+  const r = btn.getBoundingClientRect();
+  Object.assign(menu.style, {left: Math.max(8, Math.min(r.left, innerWidth - 400)) + "px", top: r.bottom + scrollY + 2 + "px"});
+}
+document.addEventListener("click", e => { if (!e.target.closest(".candmenu, .celdabtn")) document.querySelectorAll(".candmenu").forEach(m => m.remove()); });
+const conSel = (n, campo, control) => {
+  const c = (work[n]._c || {})[campo] || [];
+  return el("div", {class: "celdasel"}, control,
+    el("button", {class: "celdabtn" + (c.length > 1 ? " disc" : ""), type: "button",
+      title: c.length > 1 ? `Los motores no coinciden (${c.length} lecturas distintas): elige la correcta o márcala en la imagen` : "Elegir entre lo que leyó cada motor o marcarlo en la imagen",
+      text: c.length > 1 ? `▾ ${c.length}` : "▾", onclick: e => menuCelda(e.currentTarget, n, campo)}));
+};
+function activarZonaCelda(n, campo) {
+  if (!["pdf", "image"].includes(doc.kind)) { toast("Este documento no tiene imagen sobre la cual marcar"); return; }
+  zonaActiva = `item:${n}:${campo}`;
+  document.querySelectorAll(".zonabtn").forEach(b => b.classList.remove("on"));
+  $("stage").classList.add("marcando");
+  toast(`Arrastra un rectángulo sobre la imagen donde está «${CELDAS[campo]}» de la línea ${n + 1}`);
+}
 function renderItems() {
   table($("items"), ["Cant.", "Unidad", "Código", "Descripción (tal cual la factura)", "V. unitario", "Importe", ""],
-    [...work.map((i, n) => el("tr", {}, ...cells([celda(n, "cantidad", i, "5em", "Cantidad"), celda(n, "unidad", i, "5em", "Unidad"), celda(n, "codigo", i, "8em", "Código del producto (columna aparte; no va en la descripción)"),
-        el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || "", oninput: () => { touched = true; }}),
-        celda(n, "valor_unitario", i, "7em", "Valor unitario: corrígelo si se leyó mal"), celda(n, "importe", i, "7em", "Importe de la línea: corrígelo si se leyó mal"),
+    [...work.map((i, n) => el("tr", {}, ...cells([conSel(n, "cantidad", celda(n, "cantidad", i, "5em", "Cantidad")), conSel(n, "unidad", celda(n, "unidad", i, "5em", "Unidad")),
+        conSel(n, "codigo", celda(n, "codigo", i, "8em", "Código del producto (columna aparte; no va en la descripción)")),
+        conSel(n, "descripcion", el("textarea", {class: "glosa", "data-item": n, text: i.descripcion || "", oninput: () => { touched = true; }})),
+        conSel(n, "valor_unitario", celda(n, "valor_unitario", i, "7em", "Valor unitario: corrígelo si se leyó mal")), conSel(n, "importe", celda(n, "importe", i, "7em", "Importe de la línea: corrígelo si se leyó mal")),
         el("button", {class: "btn danger", type: "button", title: "Esta línea no existe en la factura: quitarla", text: "Quitar línea", onclick: () => {
           syncItems(); work.splice(n, 1); touched = true;
           doc.suggestions = (doc.suggestions || []).filter(s => s.linea !== n).map(s => s.linea > n ? {...s, linea: s.linea - 1} : s);
@@ -490,6 +522,17 @@ function iniciarZonas() {
     if (box[2] - box[0] < 0.01 || box[3] - box[1] < 0.005) { toast("La zona es muy pequeña: arrastra sobre el texto"); return; }
     const f = zonaActiva, fila = FILAS[f];
     zonaActiva = null; stage.classList.remove("marcando"); document.querySelectorAll(".zonabtn").forEach(b => b.classList.remove("on"));
+    if (f.startsWith("item:")) {   // zona de una celda de la tabla de líneas
+      const [, n, campo] = f.split(":"), r = await api("zona_celda", {sha: doc.sha, page, box, columna: campo});
+      const valor = r.valor ?? Object.values(r.motores)[0]?.texto;
+      if (valor == null || valor === "") { toast("No se leyó texto dentro de esa zona: escribe el valor en la celda."); return; }
+      syncItems();
+      const w = work[+n]; w[campo] = String(valor); touched = true;
+      const lect = Object.entries(r.motores).map(([m, v]) => `${label(m)}: «${v.texto}»`).join(" · ");
+      w._c = {...(w._c || {}), [campo]: [{value: String(valor), engines: ["zona"]}, ...((w._c || {})[campo] || []).filter(o => o.value !== String(valor))]};
+      renderItems(); toast(`${CELDAS[campo]} de la línea ${+n + 1} leído de la zona: ${String(valor).slice(0, 80)}. ${lect.slice(0, 160)}`);
+      return;
+    }
     const r = (await api("zona", {sha: doc.sha, field: f, page, box})).zonas[f];
     regions[f] = {p: page, box: box.map(v => +v.toFixed(4))};
     touched = true; pintarZonas();
@@ -555,7 +598,7 @@ function renderFields() {
   $("docconf").replaceChildren(...(blind || !g ? [] : [el("b", {text: "Confianza de la factura: "}), conf(g),
     el("span", {class: "muted", text: g.nivel === "verificada" ? "  Ya la revisaste." : (g.motivos?.length ? "  " + g.motivos.join(" · ") : "")})]));
   table($("fields"), ["Campo (* crítico)", "Valor final y propuestas por motor"], rows);
-  work = doc.items.map(i => ({...i}));
+  work = doc.items.map((i, n) => ({...i, _c: (doc.items_cand || [])[n]}));
   renderItems();
   renderSuggestions();
   const t = $("tpick");
@@ -584,7 +627,7 @@ async function save() {
   }
   syncItems();
   // una línea sin descripción ni montos no es una transacción: no se guarda como caja vacía
-  const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo);
+  const items = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo).map(({_c, ...i}) => i);
   if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
   const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => truth[f]));  // una zona sin valor no enseña nada
   const btn = $("save"), sha = doc.sha;

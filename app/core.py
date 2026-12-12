@@ -50,6 +50,7 @@ class Core:
         self._pend_eng = Counter()       # motor → tareas por hacer en la ejecución actual
         self._inicio = None              # instante en que empezó la ejecución actual
         self._ultima = None              # duración de la última ejecución terminada (segundos)
+        self._corrida = {"motores": {}, "docs": set(), "tareas": 0, "estimado": None}   # lo que va acumulando la ejecución actual
         self.page_cache = OrderedDict()
         self.rev_user = self.rev_work = 0  # cambios hechos por la persona / por el procesamiento (para no recalcular de más)
         self._sum = None
@@ -242,8 +243,13 @@ class Core:
         with self._t_lock:
             if tasks and (self._inicio is None or not self._pend_eng):
                 self._inicio = time.time()
+                self._corrida = {"motores": {}, "docs": set(), "tareas": 0, "estimado": None}
             for t in tasks:
                 self._pend_eng[t[2]] += 1
+                self._corrida["docs"].add(t[0])
+            self._corrida["tareas"] += len(tasks)
+        if tasks and self._corrida["estimado"] is None:
+            self._corrida["estimado"] = self.tiempos().get("total_estimado")   # lo que se calculó al arrancar, para compararlo con lo real
         for t in tasks:
             self.queued.add((t[0], t[2]))
             self.queue.put(t)
@@ -344,12 +350,44 @@ class Core:
                 t = self._t_eng.setdefault(eid, [0.0, 0])
                 t[0] += seg
                 t[1] += 1
+                m = self._corrida["motores"].setdefault(eid, [0.0, 0])
+                m[0] += seg
+                m[1] += 1
             if self._pend_eng[eid] > 0:
                 self._pend_eng[eid] -= 1
             if not any(self._pend_eng.values()) and self._inicio:
                 self._ultima = time.time() - self._inicio
+                self._guardar_corrida(self._inicio, self._ultima)
                 self._inicio = None
                 self._pend_eng.clear()
+
+    def _guardar_corrida(self, inicio, duracion):
+        """Una línea por ejecución en data/ejecuciones.jsonl (no se borra con «Limpiar facturas»): cuánto tardó el lote, por
+        motor y qué estimó la app al arrancar. Alimenta la hoja «Ejecuciones» del Excel."""
+        c = self._corrida
+        fila = {"inicio": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(inicio)), "fin": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "duracion_s": round(duracion, 1), "documentos": len(c["docs"]), "tareas": c["tareas"],
+                "estimado_inicial_s": c["estimado"], "por_documento_s": round(duracion / len(c["docs"]), 2) if c["docs"] else None,
+                "motores": {e: {"tareas": n, "segundos": round(sg, 1), "medio_s": round(sg / n, 2)} for e, (sg, n) in c["motores"].items() if n}}
+        try:
+            with open(self.dir / "ejecuciones.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(fila, ensure_ascii=False) + "\n")
+        except OSError as e:
+            self.diag.event("error_interno", donde="ejecuciones", error=self.diag.error_info(e))
+
+    def ejecuciones(self, n=50):
+        """Las últimas n ejecuciones terminadas, la más reciente primero."""
+        try:
+            lines = (self.dir / "ejecuciones.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        out = []
+        for l in reversed(lines[-n:]):
+            try:
+                out.append(json.loads(l))
+            except ValueError:
+                continue
+        return out
 
     def tiempos(self):
         """Tiempo estimado de la ejecución actual: transcurrido + lo que falta (tareas pendientes por motor × promedio
@@ -515,7 +553,7 @@ class Core:
         return stats, {"table": table, "champion": ensemble.champion(table, len(docs)),
                        "by_field": ensemble.best_per_field(stats), "validated_docs": len(docs)}
 
-    def document(self, sha, stats=None):
+    def document(self, sha, stats=None, celdas=False):
         rows = self.q("SELECT name, kind, size, pages, error FROM docs WHERE sha=?", (sha,))
         if not rows:
             kept = self.validation(sha)  # factura ya quitada de la lista pero conservada para el aprendizaje
@@ -552,7 +590,57 @@ class Core:
                 "results": res, "errors": errors, "ensemble": voted, "issues": issues,
                 "items": items, "suggestions": suggestions, "items_ocr": best_items[1]["items"], "cuotas": best_items[1]["cuotas"],
                 "items_engine": "revisor" if items is not best_items[1]["items"] else best_items[0],
-                "validation": reviewed, "zonas": self._zonas_aprendidas(sha, voted) if not reviewed else {}}
+                "validation": reviewed, "zonas": self._zonas_aprendidas(sha, voted) if not reviewed else {},
+                **({"items_cand": self._candidatos_celdas(items, res)} if celdas else {})}
+
+    COLUMNAS = ("cantidad", "unidad", "codigo", "descripcion", "valor_unitario", "importe")
+
+    def _candidatos_celdas(self, items, res):
+        """Por cada línea mostrada y cada columna: lo que leyó cada motor en esa línea (alineadas por parecido/orden), sin
+        repetir valores iguales. Es lo que permite elegir celda por celda cuando ningún motor coincide."""
+        def clave(col, v):
+            if col in ("cantidad", "valor_unitario", "importe"):
+                n = extract.parse_amount(str(v))
+                return n if n is not None else str(v).strip().lower()
+            return " ".join(str(v).lower().split())
+        out = [{c: {} for c in self.COLUMNAS} for _ in items]
+        for eid, r in res.items():
+            eit = r.get("items") or []
+            if not eit:
+                continue
+            for i, j in conocimiento._alinear(items, eit):
+                if i is None or j is None:
+                    continue
+                for c in self.COLUMNAS:
+                    v = eit[j].get(c)
+                    if v is None or not str(v).strip():
+                        continue
+                    slot = out[i][c].setdefault(clave(c, v), {"value": str(v), "engines": []})
+                    slot["engines"].append(eid)
+        return [{c: sorted(d.values(), key=lambda x: -len(x["engines"])) for c, d in row.items()} for row in out]
+
+    def zona_celda(self, sha, pagina, box, columna):
+        """Texto que cada motor leyó dentro de una zona marcada para UNA celda de la tabla de líneas."""
+        from .diagnostics import _inside
+        if columna not in self.COLUMNAS:
+            raise ValueError("Columna no válida")
+        r = self._clean_regions({"numero": {"p": pagina, "box": box}})["numero"]   # misma validación de zona que los campos
+        numerica = columna in ("cantidad", "valor_unitario", "importe")
+        motores, votos = {}, Counter()
+        for eid, segs in self._segments(sha).items():
+            found = [x for x in segs if _inside(x, r["p"], r["box"])]
+            if not found:
+                continue
+            text = " ".join(row["text"].replace("   ", " ") for row in extract.group_rows(found))
+            val = (extract.parse_amount(text) if numerica else extract.norm_nl(text).strip()) or None
+            motores[eid] = {"texto": text, "valor": val}
+            if val is not None:
+                votos[str(val).lower()] += 1 + 0.1 * (self.registry[eid].prior if eid in self.registry else 0)
+        best = None
+        if votos:
+            top = votos.most_common(1)[0][0]
+            best = next(m["valor"] for m in motores.values() if m["valor"] is not None and str(m["valor"]).lower() == top)
+        return {"p": r["p"], "box": r["box"], "valor": best, "motores": motores}
 
     def _zonas_aprendidas(self, sha, voted):
         """Si ya revisaste facturas de este mismo emisor marcando zonas, se vuelve a leer esa zona en esta factura."""

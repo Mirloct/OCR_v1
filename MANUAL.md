@@ -121,3 +121,12 @@ Un panel a la izquierda registra lo que haces: «Carpeta X cargada», «Archivo 
 
 ## Aprendizaje portátil
 En *Ingesta → Aprendizaje portátil*: exporta/importa el aprendizaje en un .zip. Se respalda solo en `~/ocr_facturas_conocimiento/`; si borras o actualizas el proyecto, usa «Reincorporar respaldo guardado». Detalle en `APRENDIZAJE.md`.
+
+
+## Elegir el valor de cada celda de las líneas de detalle
+
+En «Validar», cada celda de la tabla de líneas (cantidad, unidad, código, descripción, V. unitario, importe) tiene un botón **▾**. Al pulsarlo se ve lo que leyó cada modelo en esa línea (sin repetir valores iguales, con el nombre de los modelos que coinciden): elige el que dice la factura y se pone en la celda. Si los modelos no coinciden, el botón se pinta de naranja y muestra cuántas lecturas distintas hay (▾ 3). Si ninguno acierta, **«▭ Marcarlo en la imagen»** te deja dibujar un rectángulo sobre la factura y se toma el texto de esa zona.
+
+## Tiempos de las últimas ejecuciones
+
+Cada vez que termina un procesamiento se guarda una línea en `data/ejecuciones.jsonl` (no se borra con «Limpiar facturas»). El Excel trae dos hojas nuevas: **Ejecuciones** (inicio, fin, duración, documentos, tareas, segundos por documento y cuánto se había estimado al arrancar, con su error en %) y **Ejecuciones_motores** (tareas, segundos y % del tiempo de cada motor en cada ejecución; el de mayor % es el que hay que atacar para ganar velocidad).
