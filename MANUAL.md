@@ -134,3 +134,9 @@ Cada vez que termina un procesamiento se guarda una línea en `data/ejecuciones.
 
 ## ⚑ Se equivocó
 En cada campo (junto a «Marcar zona») y en el menú ▾ de cada celda de la tabla: elige qué hizo mal el modelo. Se guarda al validar, aparece en el Excel (hojas Errores_marcados y Errores_resumen) y ayuda a desconfiar de ese campo en otras facturas. En facturas ya revisadas verás «Modelo propuso → Final guardado».
+
+
+## Salud, progreso de guardado y exportación
+- Pestaña **6 · Salud**: RAM del aplicativo y de la PC, CPU, cola de lectura, disco y consejos; se actualiza cada 2 s. La píldora «RAM» de la cabecera muestra el consumo en todo momento.
+- La lista de actividad de la izquierda muestra una tarjeta con barra de **carga de archivos** (archivos/s y tiempo restante) y de **procesamiento**.
+- Al **guardar una validación** y al **exportar** (Excel, CSV, JSON) aparece una barra con las fases, los segundos de cada una, el tamaño del archivo y el tiempo total.

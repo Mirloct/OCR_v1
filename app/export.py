@@ -48,9 +48,15 @@ def _glosa(doc):
     return extract.glosa_text(doc["items"])
 
 
-def _docs(core):
+def _docs(core, progreso=None):
     stats, ranking = core.ranking()
-    return [core.document(r[0], stats) for r in core.q("SELECT sha FROM docs ORDER BY added")], ranking
+    shas = [r[0] for r in core.q("SELECT sha FROM docs ORDER BY added")]
+    out = []
+    for i, sha in enumerate(shas, 1):
+        out.append(core.document(sha, stats))
+        if progreso and (i % 5 == 0 or i == len(shas)):
+            progreso("Reuniendo datos de las facturas", i, len(shas))
+    return out, ranking
 
 
 def _conf(d):
@@ -139,12 +145,20 @@ def resumen(wb, st):
         ws.column_dimensions[col].width = 16
 
 
-def xlsx(core):
-    docs, ranking = _docs(core)
+HOJAS = 13   # Resumen + las demás hojas (para la barra de avance)
+
+
+def xlsx(core, progreso=None):
+    """progreso(fase, hecho, total): para la barra de avance de la exportación."""
+    docs, ranking = _docs(core, progreso)
     wb = Workbook()
     wb.remove(wb.active)
+    hechas = [0]
 
     def sheet(title, headers, rows, money=(), wrap=()):
+        if progreso:
+            progreso(f"Hoja «{title}»", hechas[0], HOJAS)
+        hechas[0] += 1
         ws = wb.create_sheet(title)
         ws.append(headers)
         for row in rows:
@@ -168,7 +182,10 @@ def xlsx(core):
                     x.alignment = Alignment(wrap_text=True, vertical="top")
 
     with_, _copies = stats.repetidas(docs)
+    if progreso:
+        progreso("Hoja «Resumen»", 0, HOJAS)
     resumen(wb, stats.compute(docs))
+    hechas[0] += 1
     sheet("Facturas", ["archivo", "estado", "confianza", "nivel_confianza", "campos_a_revisar", "repetida_con"] + FIELDS + ["lineas", "descripcion", "observaciones", "revisor", "sha256"],
           ([d["name"], "No se pudo leer" if d["error"] else _final(d)[1]] + _conf(d) + ["; ".join(with_.get(d["sha"], []))]
            + [_final(d)[0].get(k) for k in FIELDS] + [len(d["items"]), _glosa(d),
@@ -219,13 +236,15 @@ def xlsx(core):
     sheet("Errores", ["archivo", "motor", "error"],
           [[d["name"], "ingesta", d["error"]] for d in docs if d["error"]] +
           [[d["name"], eid, err] for d in docs for eid, err in d["errors"].items()])
+    if progreso:
+        progreso("Armando el archivo Excel", HOJAS, HOJAS)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
 
 
-def csv_bytes(core):
-    docs, _ = _docs(core)
+def csv_bytes(core, progreso=None):
+    docs, _ = _docs(core, progreso)
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["archivo", "estado", "confianza", "nivel_confianza", "campos_a_revisar", "repetida_con"] + FIELDS + ["descripcion"])

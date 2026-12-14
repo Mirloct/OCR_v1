@@ -1191,6 +1191,31 @@ class EndToEnd(unittest.TestCase):
             marks = {e: v for s_, e, v in core.q("SELECT sha, engine, ver FROM marks") if s_ == sha}
             self.assertTrue(any(marks.get(e) != core.versions()[e] for e in ligeros if e in marks))
 
+    def test_health_snapshot_and_export_job(self):
+        from app import salud, server
+        snap = salud.snapshot({"cola": 0})
+        self.assertGreater(snap["ahora"]["ram_mb"], 10)
+        self.assertGreater(snap["ahora"]["sistema_total_mb"], 100)
+        self.assertIn(snap["nivel"], ("bien", "alto", "critico"))
+        self.assertEqual(salud.nivel(95, 4000), "critico"); self.assertEqual(salud.nivel(50, 8000), "bien"); self.assertEqual(salud.nivel(85, 6000), "alto")
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            self.assertIn("ram_mb", core.progreso())
+            h = core.salud()
+            self.assertEqual(h["documentos"], 0); self.assertIn("datos", h["disco_mb"])
+            with self.assertRaises(ValueError):
+                server.iniciar_exportacion(core, "exe")
+            jid = server.iniciar_exportacion(core, "xlsx")
+            for _ in range(200):
+                est = server.estado_exportacion(jid)
+                if est["estado"] != "en_curso":
+                    break
+                time.sleep(0.1)
+            self.assertEqual(est["estado"], "listo", est)
+            self.assertTrue(est["fases"]); self.assertGreater(est["kb"], 0); self.assertTrue(est["nombre"].endswith(".xlsx"))
+            self.assertIsNone(server.estado_exportacion("noexiste"))
+            (server.OUTPUTS / est["nombre"]).unlink(missing_ok=True)
+
     def test_run_history_and_excel_sheets(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

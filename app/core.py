@@ -10,7 +10,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 
-from . import engines as eng
+from . import salud, engines as eng
 from . import conocimiento, confianza, ensemble, extract, glosa, ingest
 from .diagnostics import Diagnostics
 
@@ -407,7 +407,21 @@ class Core:
                     "ultima": self._ultima}
 
     def progreso(self):
-        return {**self.progress, **self.tiempos()}
+        return {**self.progress, **self.tiempos(), "ram_mb": salud.ram_mb()}
+
+    def salud(self):
+        """Estado del procesamiento: memoria y CPU, cola de lectura, base de datos y carpetas de datos."""
+        def tam(p):
+            try:
+                return sum(f.stat().st_size for f in Path(p).rglob("*") if f.is_file()) if Path(p).is_dir() else Path(p).stat().st_size
+            except OSError:
+                return 0
+        docs = self.q("SELECT COUNT(*) FROM docs")[0][0]
+        res = self.q("SELECT COUNT(*) FROM results")[0][0]
+        return salud.snapshot({"cola": self.queue.qsize(), "hecho": self.progress["done"], "total": self.progress["total"],
+                               "errores": self.progress["errors"], "documentos": docs, "lecturas": res,
+                               "disco_mb": {"datos": round(tam(self.dir) / 1048576, 1), "salidas": round(tam(self.dir.parent / "outputs") / 1048576, 1)},
+                               "trabajadores": sum(1 for t in threading.enumerate() if t.name.startswith("worker") or "_worker" in str(getattr(t, "_target", "")))})
 
     # ---------- diagnóstico
     def analysis(self):

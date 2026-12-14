@@ -213,6 +213,8 @@ let sondeo = null, ultimaCompleta = 0, doneVisto = -1;
 const dur = s => s === null || s === undefined ? "—" : s < 60 ? `${Math.max(1, Math.round(s))} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${String(Math.round(s % 3600 / 60)).padStart(2, "0")} min`;
 // KPI «tiempo estimado de la ejecución actual»: transcurrido + lo que falta según lo que tarda cada motor en esta máquina
 function pintarEta(p) {
+  const rp = $("rampill"); if (rp && p.ram_mb !== undefined) rp.textContent = `RAM ${p.ram_mb >= 1024 ? (p.ram_mb / 1024).toFixed(1) + " GB" : p.ram_mb + " MB"}`;
+  pintarCarga();
   const k = $("kpieta"); if (!k) return;
   const run = p.total_estimado !== null && p.total_estimado !== undefined && p.done < p.total;
   k.hidden = !run && (p.ultima === null || p.ultima === undefined);
@@ -246,12 +248,38 @@ async function refresh() {
 }
 
 // ---- actividad visible (menú izquierdo)
+// ---- barra de avance de operaciones largas (guardar validación, exportar) con tiempos por fase
+const op = {t: null};
+function opMostrar(titulo, pct, detalle, fases = [], clase = "") {
+  const b = $("opbar"); clearTimeout(op.t); b.hidden = false; b.className = clase;
+  $("optitle").textContent = titulo; $("opfill").style.width = Math.max(2, Math.min(100, pct)) + "%"; $("oppct").textContent = Math.round(pct) + " %";
+  $("opdet").textContent = detalle || ""; $("opfases").textContent = fases.map(f => `${f.fase}: ${f.segundos.toFixed(2)} s`).join(" · ");
+}
+const opOcultar = ms => { clearTimeout(op.t); op.t = setTimeout(() => { $("opbar").hidden = true; }, ms); };
+const seg = ms => (ms / 1000).toFixed(ms < 10000 ? 2 : 1);
+const ICONO = {carga: "📥", proceso: "⚙️", revision: "✅", exportar: "📤", reglas: "🧠", limpieza: "🧹", aviso: "⚠️"};
+let carga = null;   // {quien, i, n, t0} mientras se suben archivos
+function pintarCarga() {
+  const c = $("cargacard"), p = state?.progress;
+  const proc = p && p.done < p.total;
+  c.hidden = !carga && !proc;
+  if (c.hidden) return;
+  c.className = carga ? "" : "proc";
+  if (carga) {
+    const t = (Date.now() - carga.t0) / 1000, v = carga.i / Math.max(t, 0.1), falta = v > 0 ? (carga.n - carga.i) / v : null;
+    c.replaceChildren(el("b", {text: `📥 Cargando ${carga.quien}`}), el("div", {class: "bar"}, el("i", {style: `width:${100 * carga.i / carga.n}%`})),
+      el("span", {text: `${carga.i} de ${carga.n} archivos`}), el("small", {text: `${v.toFixed(1)} archivos/s · van ${dur(t)}${falta ? ` · faltan ~${dur(falta)}` : ""}`}));
+  } else {
+    c.replaceChildren(el("b", {text: "⚙️ Leyendo con los modelos"}), el("div", {class: "bar"}, el("i", {style: `width:${100 * p.done / p.total}%`})),
+      el("span", {text: `${p.done} de ${p.total} lecturas`}), el("small", {text: `${p.current || ""}${p.restante ? ` · faltan ~${dur(p.restante)}` : ""}`}));
+  }
+}
 let enCurso = null;
 async function renderActivity() {
   const items = (await api("actividad")).items;
   const fecha = t => { const [d, h] = t.split(" "); return (d === new Date().toLocaleDateString("sv") ? "" : d.split("-").reverse().join("/") + " ") + h.slice(0, 5); };
-  $("actlist").replaceChildren(...(enCurso ? [el("li", {class: "curso"}, enCurso, el("small", {text: "en curso…"}))] : []),
-    ...items.map(i => el("li", {class: i.tipo, title: i.t}, i.texto, el("small", {text: fecha(i.t)}))));
+  pintarCarga();
+  $("actlist").replaceChildren(...items.map(i => el("li", {class: i.tipo, title: i.t + "\n" + i.texto}, el("span", {class: "ic", text: ICONO[i.tipo] || "•"}), i.texto, el("small", {text: fecha(i.t)}))));
 }
 setInterval(() => renderActivity().catch(() => {}), 8000);  // exportaciones y otros eventos que no recargan la página
 const registrar = async texto => { try { await api("actividad", {texto}); } catch (e) { /* el registro nunca frena la carga */ } };
@@ -269,8 +297,8 @@ async function upload(list, origen = "archivos") {
   let bad = 0, known = 0, enviadas = 0, ultimoPanel = 0;
   const auto = $("auto").checked;
   for (const [i, f] of files.entries()) {
-    enCurso = `Cargando ${quien}: ${i + 1}/${files.length}`;
-    if (Date.now() - ultimoPanel > 700) { ultimoPanel = Date.now(); renderActivity().catch(() => {}); }  // el panel no se pide en cada archivo
+    carga = {quien, i: i + 1, n: files.length, t0: carga?.t0 || Date.now()};
+    if (Date.now() - ultimoPanel > 700) { ultimoPanel = Date.now(); pintarCarga(); }  // el panel no se pide en cada archivo
     toast(`Cargando ${i + 1}/${files.length}: ${f.name}`);
     // el OCR arranca mientras se sigue cargando: no espera a que termine una carpeta de cientos de archivos
     if (auto && shas.length - enviadas >= 25) { const lote = shas.slice(enviadas); enviadas = shas.length; api("process", {shas: lote, lote: true}).catch(() => {}); }
@@ -284,7 +312,7 @@ async function upload(list, origen = "archivos") {
   const resumen = esCarpeta ? `${quien} cargada${carpetas.length > 1 ? "s" : ""}: ${files.length} archivos (${detalle})`
     : files.length === 1 ? `${quien} cargado${known ? " (ya estaba cargado)" : ""}${bad ? " con error" : ""}`
     : `${quien} cargados: ${files.slice(0, 4).map(f => f.name).join(", ")}${files.length > 4 ? "…" : ""} (${detalle})`;
-  enCurso = null;
+  carga = null; pintarCarga();
   await registrar(resumen + (repetidos.length ? `. Archivos idénticos, no se guardan de nuevo: ${repetidos.join("; ")}` : ""));
   if (auto && shas.length > enviadas) await api("process", {shas: shas.slice(enviadas)});
   toast(`${nuevos} nuevos${known ? `, ${known} ya cargados antes (no se repite lo que está al día)` : ""}${bad ? `, ${bad} con error` : ""}`);
@@ -310,6 +338,7 @@ function tab(name) {
   for (const b of document.querySelectorAll("nav button")) b.classList.toggle("on", b.dataset.tab === name);
   for (const s of document.querySelectorAll("main > section")) s.hidden = s.id !== "tab-" + name;
   if (name === "diagnostico") guard(renderDiagnostics)();
+  if (name === "salud") guard(renderSalud)(); else clearTimeout(saludT);
   if (name === "resumen") guard(renderSummary)();
   if (name === "revision" && !doc) {
     const first = state.docs.find(d => d.status === "pendiente") || state.docs.find(d => !d.error);
@@ -674,12 +703,19 @@ async function save() {
     ...guardadas.flatMap((i, linea) => Object.entries(i._e || {}).map(([columna, tipo]) => ({linea, columna, tipo})))];
   if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
   const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => truth[f]));  // una zona sin valor no enseña nada
-  const btn = $("save"), sha = doc.sha;
+  const btn = $("save"), sha = doc.sha, fases = [], T0 = performance.now();
+  const paso = async (nombre, pct, fn) => {
+    opMostrar("Guardando validación", pct, `${nombre}… (${seg(performance.now() - T0)} s)`, fases);
+    const t = performance.now(); const r = await fn(); fases.push({fase: nombre, segundos: (performance.now() - t) / 1000}); return r;
+  };
   btn.disabled = true; btn.textContent = "Guardando…";
+  let servidor = null;
   try {
-    await api("validate", {sha, truth, chosen, items, regions: zonas, errores, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value});
+    const r = await paso("Enviando y aprendiendo de tus correcciones", 15, () => api("validate", {sha, truth, chosen, items, regions: zonas, errores, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value}));
+    servidor = r.servidor_s;
   } catch (e) {
     aviso("No se guardó: " + e.message, true);     // el error queda visible junto al botón, no solo 5 s
+    opMostrar("No se guardó", 100, e.message, fases, "error"); opOcultar(8000);
     return;
   } finally {
     btn.disabled = false; btn.textContent = "Guardar validación y seguir"; confirmaVacios = null;
@@ -687,12 +723,14 @@ async function save() {
   touched = false;
   aviso("Validación guardada");
   try {
-    await refresh();
+    await paso("Actualizando la lista y los indicadores", 55, () => refresh());
     const next = colaRevision().find(d => d.status === "pendiente" && d.sha !== sha);  // la más desconfiable que quede
-    toast("Validación guardada" + (next ? "" : ". No quedan pendientes."));
-    await load(next ? next.sha : sha);
+    await paso(next ? "Abriendo la siguiente factura" : "Recargando esta factura", 85, () => load(next ? next.sha : sha));
+    opMostrar("Validación guardada", 100, `Total ${seg(performance.now() - T0)} s${servidor !== null ? ` (servidor ${servidor.toFixed(2)} s)` : ""}${next ? "" : " · no quedan pendientes"}`, fases, "listo");
+    opOcultar(5000);
   } catch (e) {
     aviso("Validación guardada, pero no se pudo pasar a la siguiente: " + e.message);
+    opMostrar("Guardada, pero falló al pasar a la siguiente", 100, e.message, fases, "error"); opOcultar(8000);
   }
 }
 
@@ -745,8 +783,49 @@ $("resetlearn").onclick = guard(async () => {
   if (prompt("Para confirmar escribe: REINICIAR") !== "REINICIAR") return;
   await api("delete", {all: true, learning: true}); doc = null; await refresh();
 });
+async function exportar(fmt) {
+  const T0 = performance.now();
+  opMostrar(`Exportando ${fmt.toUpperCase()}`, 2, "Iniciando…");
+  const {id} = await api("export_start", {formato: fmt});
+  for (;;) {
+    const e = await api("export_status?id=" + id);
+    const pct = e.estado === "en_curso" ? 100 * e.hecho / e.total : 100;
+    if (e.estado === "error") { opMostrar("Falló la exportación", 100, e.error, e.fases, "error"); opOcultar(10000); throw new Error(e.error); }
+    if (e.estado === "listo") {
+      opMostrar(`Exportación lista (${fmt.toUpperCase()})`, 100, `${e.nombre} · ${e.kb} KB · ${e.segundos} s en total · guardado también en la carpeta outputs`, e.fases, "listo");
+      const a = el("a", {href: `/api/export_file?id=${id}&t=${encodeURIComponent(TOKEN)}`, download: e.nombre}); document.body.append(a); a.click(); a.remove();
+      opOcultar(7000); renderActivity().catch(() => {}); return;
+    }
+    opMostrar(`Exportando ${fmt.toUpperCase()}`, pct, `${e.fase} · ${e.segundos} s${e.restante ? ` · faltan ~${dur(e.restante)}` : ""}`, e.fases);
+    await new Promise(r => setTimeout(r, 350));
+  }
+}
+const spark = (svg, vals, max) => {
+  const m = max || Math.max(1, ...vals) * 1.15, n = Math.max(2, vals.length);
+  svg.replaceChildren(Object.assign(document.createElementNS("http://www.w3.org/2000/svg", "polyline"), {}));
+  svg.firstChild.setAttribute("points", vals.map((v, i) => `${(400 * i / (n - 1)).toFixed(1)},${(88 - 86 * v / m).toFixed(1)}`).join(" "));
+};
+let saludT = null;
+async function renderSalud() {
+  clearTimeout(saludT);
+  const s = await api("salud"), a = s.ahora, gb = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : Math.round(mb) + " MB";
+  const lvl = {bien: "ok", alto: "porrevisar", critico: "revisar"}[s.nivel];
+  const sem = $("salsem"); sem.className = "tag " + lvl; sem.textContent = {bien: "Todo bien", alto: "Memoria alta", critico: "Memoria crítica"}[s.nivel];
+  const card = (t, v, sub, c = "") => el("div", {class: c}, el("span", {text: t}), el("b", {text: v}), el("span", {text: sub}));
+  $("salcards").replaceChildren(
+    card("RAM del aplicativo", gb(a.ram_mb), `pico ${gb(a.pico_mb)}`),
+    card("RAM de la PC usada", s.sistema_usada_pct + " %", `${gb(a.sistema_libre_mb)} libres de ${gb(a.sistema_total_mb)}`, s.nivel === "bien" ? "" : s.nivel),
+    card("Procesador (aplicativo)", a.cpu_pct + " %", `${s.cpus} núcleos · ${s.hilos} hilos`),
+    card("Cola de lectura", `${s.hecho} / ${s.total}`, `${s.cola} pendientes · ${s.errores} con error`),
+    card("Documentos", String(s.documentos), `${s.lecturas} lecturas guardadas`),
+    card("Disco del aplicativo", s.disco_mb.datos + " MB", `outputs: ${s.disco_mb.salidas} MB · encendido ${dur(s.encendido_s)}`));
+  spark($("spram"), s.serie.map(m => m.ram_mb)); spark($("spcpu"), s.serie.map(m => m.cpu_pct), 100);
+  $("salconsejos").replaceChildren(...(s.consejos.length ? s.consejos : ["Sin alertas."]).map(t => el("li", {text: t})));
+  if (!$("tab-salud").hidden) saludT = setTimeout(() => renderSalud().catch(() => {}), 2000);
+}
 for (const a of document.querySelectorAll("[data-export]")) {
   const x = a.dataset.export;
+  if (["xlsx", "csv", "json"].includes(x)) a.addEventListener("click", ev => { ev.preventDefault(); exportar(x).catch(e => toast(e.message)); });
   a.href = `/api/${x.endsWith(".zip") ? x : "export." + x}?t=${encodeURIComponent(TOKEN)}`;
 }
 $("pkgfull").href = `/api/aprendizaje.zip?t=${encodeURIComponent(TOKEN)}`;

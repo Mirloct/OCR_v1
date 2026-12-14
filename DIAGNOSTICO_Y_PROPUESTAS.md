@@ -91,3 +91,23 @@ Conclusión: lo que se aplica al votar o al abrir siempre está al día; lo que 
 ## 6. Orden de ejecución sugerido
 
 Semana 1: P0 (1–3) y corrección ya hecha de la huella de versión. Semana 2: P1-4 y P1-7. Semana 3: P1-5, P1-6, P1-8. Luego P2 según el tamaño que alcance el volumen de facturas.
+
+## 7. Auditoría de ingeniería con la lente de Ponytail (13-dic-2026)
+
+Ponytail es una skill que fuerza a escribir lo mínimo: ¿tiene que existir?, ¿ya está en el código?, ¿lo hace la biblioteca estándar?, ¿una función nativa?, ¿una sola línea?, y recién entonces lo mínimo que funcione más una prueba chica. Aquí se aplicó su modo *audit* (puntos de entrada → flujo de datos → carga → hallazgos ordenados).
+
+**Puntos de entrada:** `server.py` (rutas HTTP), `Core` (cola y trabajadores), `export.py`, `app.js` (UI).
+**Carga real:** el cuello es el OCR (segundos por factura); el servidor solo mueve JSON (≈1 MB a 1000 docs).
+
+| # | Hallazgo | Estado |
+|---|---|---|
+| 1 | Bug: `/api/export_status` y otras rutas con `?id=` fallaban (500) porque `route_get` no recibía la consulta | Corregido (se guarda `self._url`) |
+| 2 | Bug previo: `/api/export.json` pasaba un `dict` a `write_bytes` | Corregido |
+| 3 | `favicon.ico` daba 404 en cada carga | Corregido (204) |
+| 4 | Exportar bloqueaba la petición HTTP sin dar señales | Ahora es un trabajo en segundo plano con fases, tiempos y barra |
+| 5 | Sin visibilidad de memoria | Nuevo panel «Salud» (RAM/CPU, cola, disco, consejos) y píldora RAM en cabecera |
+| 6 | Dependencia nueva evitada | RAM con `ctypes`/`/proc` (stdlib); `psutil` solo si ya está instalado |
+| 7 | `/api/state` envía todas las filas | Aceptable hasta ~2 000 docs; si crece, paginar (propuesta P1 ya listada) |
+| 8 | Código sin uso | Búsqueda automática: ninguna función huérfana (`download_models` y `redirect_request` son usadas por instalador/stdlib) |
+
+**Regla de mantenimiento:** antes de agregar una pieza, comprobar la escalera de Ponytail; todo lo nuevo de esta entrega usa solo biblioteca estándar y una prueba.

@@ -7,6 +7,7 @@ import secrets
 import sys
 import threading
 import time
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +45,65 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+TRABAJOS = {}   # id → estado de una exportación en curso (barra de avance con tiempos)
+_TRABAJOS_LOCK = threading.Lock()
+FORMATOS = {"xlsx": ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ""),
+            "csv": ("csv", "text/csv", ""), "json": ("json", "application/json", "feedback_modelos")}
+
+
+def iniciar_exportacion(core, fmt):
+    if fmt not in FORMATOS:
+        raise ValueError("Formato de exportación no válido")
+    job = {"id": uuid.uuid4().hex[:12], "fmt": fmt, "t0": time.time(), "fase": "Preparando", "hecho": 0, "total": 1, "estado": "en_curso",
+           "fases": [], "blob": None, "nombre": None}
+    with _TRABAJOS_LOCK:
+        for k in [k for k, v in TRABAJOS.items() if time.time() - v["t0"] > 1800]:   # no se acumulan exportaciones viejas en memoria
+            TRABAJOS.pop(k, None)
+        TRABAJOS[job["id"]] = job
+
+    def progreso(fase, hecho, total):
+        ahora = time.time()
+        if job["fase"] != fase:
+            job["fases"].append({"fase": job["fase"], "segundos": round(ahora - job.get("t_fase", job["t0"]), 2)})
+            job["t_fase"] = ahora
+        job.update(fase=fase, hecho=hecho, total=max(1, total))
+
+    def correr():
+        try:
+            ext, _mime, tag = FORMATOS[fmt]
+            if fmt == "xlsx":
+                blob = export.xlsx(core, progreso)
+            elif fmt == "csv":
+                blob = export.csv_bytes(core, progreso)
+            else:
+                progreso("Reuniendo datos de las facturas", 0, 1)
+                blob = json.dumps(export.feedback_json(core), ensure_ascii=False, indent=1).encode("utf-8")
+            progreso("Guardando en la carpeta outputs", 1, 1)
+            path = save_output(blob, ext, tag)
+            core.actividad("exportar", f"Exportado «{path.name}» ({round(len(blob) / 1024)} KB en {round(time.time() - job['t0'], 1)} s; también en la carpeta outputs)")
+            job.update(blob=blob, nombre=path.name, estado="listo", fase="Listo", hecho=1, total=1)
+            job["fases"].append({"fase": "Guardando en la carpeta outputs", "segundos": round(time.time() - job.get("t_fase", job["t0"]), 2)})
+        except Exception as e:
+            job.update(estado="error", error=f"{type(e).__name__}: {e}")
+            core.diag.event("error_exportar", error=core.diag.error_info(e))
+        finally:
+            job["t1"] = time.time()
+    threading.Thread(target=correr, daemon=True, name="exportar").start()
+    return job["id"]
+
+
+def estado_exportacion(job_id):
+    j = TRABAJOS.get(job_id)
+    if not j:
+        return None
+    fin = j.get("t1") or time.time()
+    frac = j["hecho"] / j["total"] if j["estado"] == "en_curso" else 1.0
+    seg = fin - j["t0"]
+    return {"id": j["id"], "formato": j["fmt"], "estado": j["estado"], "fase": j["fase"], "hecho": j["hecho"], "total": j["total"],
+            "segundos": round(seg, 1), "restante": round(seg * (1 - frac) / frac, 1) if 0.05 < frac < 1 else None,
+            "fases": j["fases"], "error": j.get("error"), "nombre": j["nombre"], "kb": round(len(j["blob"]) / 1024) if j["blob"] else None}
+
+
 def make_handler(core, token):
     class Handler(BaseHTTPRequestHandler):
         server_version = "FacturaOCR"
@@ -79,6 +139,7 @@ def make_handler(core, token):
             url = urlparse(self.path)
             if not self.guard(url):
                 return
+            self._url = url
             try:
                 self.route_get(url.path)
             except Exception as e:
@@ -86,6 +147,9 @@ def make_handler(core, token):
                 self.send(500, {"error": f"{type(e).__name__}: {e}"})
 
         def route_get(self, path):
+            url = self._url   # la consulta (?id=, ?datos=) de esta petición
+            if path == "/favicon.ico":   # sin icono: 204 en vez de 404 en la consola
+                self.send_response(204); self.end_headers(); return
             if path == "/":
                 html = (ROOT / "web" / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", token)
                 return self.send(200, html.encode(), "text/html")
@@ -137,6 +201,16 @@ def make_handler(core, token):
                                  attachment(blob, "zip", "diagnostico_completo" if full else "diagnostico_anonimo", core))
             if path == "/api/actividad":
                 return self.send(200, {"items": core.actividad_lista()})
+            if path == "/api/salud":
+                return self.send(200, core.salud())
+            if path == "/api/export_status":
+                est = estado_exportacion(parse_qs(url.query).get("id", [""])[0])
+                return self.send(200, est) if est else self.send(404, {"error": "Esa exportación ya no existe"})
+            if path == "/api/export_file":
+                j = TRABAJOS.get(parse_qs(url.query).get("id", [""])[0])
+                if not j or j["estado"] != "listo":
+                    return self.send(404, {"error": "La exportación no está lista"})
+                return self.send(200, j["blob"], FORMATOS[j["fmt"]][1], [("Content-Disposition", f"attachment; filename={j['nombre']}")])
             if path == "/api/aprendizaje.zip":  # paquete portátil: ?datos=0 → solo reglas, plantillas y vocabulario
                 datos = parse_qs(url.query).get("datos", ["1"])[0] != "0"
                 blob = conocimiento.build(core, datos)
@@ -149,7 +223,7 @@ def make_handler(core, token):
                 blob = export.csv_bytes(core)
                 return self.send(200, blob, "text/csv", attachment(blob, "csv", core=core))
             if path == "/api/export.json":
-                blob = export.feedback_json(core)
+                blob = json.dumps(export.feedback_json(core), ensure_ascii=False, indent=1).encode("utf-8")
                 return self.send(200, blob, "application/json", attachment(blob, "json", "feedback_modelos", core))
             self.send(404, {"error": "No existe"})
 
@@ -178,6 +252,8 @@ def make_handler(core, token):
                 if url.path == "/api/actividad":  # resumen de una carga que arma la página; solo tipos de carga
                     core.actividad("carga", data.get("texto", ""))
                     return self.send(200, {"ok": True})
+                if url.path == "/api/export_start":
+                    return self.send(200, {"id": iniciar_exportacion(core, data.get("formato"))})
                 if url.path == "/api/process":
                     # siempre todos los motores disponibles: la web no puede elegir un subconjunto
                     shas = data.get("shas")
@@ -193,10 +269,11 @@ def make_handler(core, token):
                     core.actividad("proceso", "Procesamiento cancelado por el usuario")
                     return self.send(200, {"ok": True})
                 if url.path == "/api/validate":
+                    t0 = time.perf_counter()
                     core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
                                   data.get("note", ""), background=True, items=data.get("items"), regions=data.get("regions"),
                                   segundos=data.get("segundos"), errores=data.get("errores"))
-                    return self.send(200, {"ok": True})
+                    return self.send(200, {"ok": True, "servidor_s": round(time.perf_counter() - t0, 3)})
                 if url.path == "/api/error_pagina":  # la propia página avisa si algo falló al cargar o al usarse
                     core.diag.event("error_pagina", mensaje=str(data.get("mensaje", ""))[:300], donde=str(data.get("donde", ""))[:200],
                                     agente=str(data.get("agente", ""))[:120])

@@ -118,3 +118,20 @@ td.dif{color:#b3261e;font-weight:600}
 .errbtn{font-size:12px;padding:2px 6px;margin-top:3px}
 .errbtn.on,.celdabtn.err{border-color:#b3261e;background:#fdecea;color:#8c1d18;font-weight:600}
 .finalvs{width:100%;color:#8a5200;font-size:12px}
+
+.pill{font-size:12px;border:1px solid var(--line);border-radius:12px;padding:3px 9px;color:var(--muted);background:#fff}
+.pill.alto{border-color:var(--warn);color:#8a5200}.pill.critico{border-color:var(--bad);color:var(--bad);font-weight:600}
+#opbar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:50;min-width:360px;max-width:min(720px,92vw);background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px;box-shadow:0 6px 24px rgba(0,0,0,.18);display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center}
+#opbar[hidden]{display:none}#opbar .bar.wide{grid-column:1/3;width:auto;height:10px}#opbar #opdet,#opbar #opfases{grid-column:1/3;font-size:12px}
+#opbar.error{border-color:var(--bad)}#opbar.error #opfill{background:var(--bad)}#opbar.listo #opfill{background:var(--ok)}
+.spark{width:100%;height:90px;background:#f7fafb;border:1px solid var(--line);border-radius:6px}.spark polyline{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media (max-width:900px){.grid2{grid-template-columns:1fr}}
+#salcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin:10px 0}
+#salcards div{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff}#salcards b{display:block;font-size:20px}#salcards span{font-size:12px;color:var(--muted)}
+#salcards div.alto{border-color:var(--warn);background:#fff8ec}#salcards div.critico{border-color:var(--bad);background:#fdecea}
+#cargacard{border:1px solid var(--line);border-left:4px solid var(--warn);background:#fff8ec;border-radius:6px;padding:8px 10px;margin:0 0 12px;font-size:12.5px}
+#cargacard[hidden]{display:none}#cargacard .bar{width:100%;margin:6px 0 4px}#cargacard small{display:block;color:var(--muted);font-size:11px}
+#cargacard.proc{border-left-color:#6a8caf;background:#eef4fa}
+#actividad li .ic{margin-right:5px}#actividad li{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+#actividad li:hover{-webkit-line-clamp:unset}
+#actividad h2 small{font-weight:400;color:var(--muted);font-size:12px}

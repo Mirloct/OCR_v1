@@ -16,15 +16,19 @@
     <button data-tab="modelos">3 · Modelos</button>
     <button data-tab="resumen">4 · Resumen</button>
     <button data-tab="diagnostico">5 · Diagnóstico</button>
+    <button data-tab="salud">6 · Salud</button>
   </nav>
+  <span id="rampill" class="pill" title="Memoria que usa el aplicativo ahora (incluye los modelos cargados). Detalle en «6 · Salud»">RAM —</span>
 </header>
 <div class="shell">
 <aside id="actividad" aria-label="Actividad">
   <h2>Actividad</h2>
   <p class="muted">Lo que cargas, procesas, revisas y exportas. Se conserva aunque cierres la app.</p>
+  <div id="cargacard" hidden></div>
   <ul id="actlist"></ul>
 </aside>
 <div class="content">
+<div id="opbar" hidden role="status" aria-live="polite"><b id="optitle"></b><div class="bar wide"><i id="opfill"></i></div><span id="oppct"></span><div id="opdet" class="muted"></div><div id="opfases" class="muted"></div></div>
 <div id="progress" hidden><div class="bar"><i id="bar"></i></div><span id="ptext"></span><button id="cancel" class="ghost">Cancelar</button></div>
 <main>
   <section id="tab-ingesta">
@@ -130,6 +134,15 @@
     <div class="card"><h2>Calidad de lectura en campos críticos</h2><p class="muted">Cuántos campos críticos (número, RUC, fecha, moneda, total) coincidieron entre motores y cuántos piden tu revisión.</p><div id="glec"></div></div>
   </section>
 
+  <section id="tab-salud" hidden>
+    <div class="card"><h2>Salud del procesamiento <span id="salsem" class="tag">—</span></h2>
+      <p class="muted">Memoria y procesador del aplicativo y de esta PC. Se actualiza cada 2 s mientras ves esta pestaña. Los modelos de lectura se cargan una vez y ocupan memoria mientras la app está abierta.</p>
+      <div id="salcards" class="kpis"></div>
+      <div class="grid2"><div><h3>RAM del aplicativo (MB)</h3><svg id="spram" viewBox="0 0 400 90" preserveAspectRatio="none" class="spark"></svg></div>
+      <div><h3>Procesador usado por el aplicativo (%)</h3><svg id="spcpu" viewBox="0 0 400 90" preserveAspectRatio="none" class="spark"></svg></div></div>
+      <ul id="salconsejos"></ul>
+    </div>
+  </section>
   <section id="tab-diagnostico" hidden>
     <div class="card">
       <h2>Registro de lo procesado</h2>
