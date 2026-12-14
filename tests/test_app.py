@@ -1171,6 +1171,26 @@ class EndToEnd(unittest.TestCase):
         c = confianza.evaluar(solo, {"a": res["a"]}, [], [], [], meta, {})["campos"]["emisor"]
         self.assertLess(c["p"], 0.3)
 
+    def test_reprocess_sees_learned_codes_and_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".pdf"))
+            sha = core.add(nombre, data)[0]["sha"]
+            core.enqueue([sha]); core.wait()
+            self.assertFalse(any(v == "desactualizado" for v in core.pending().values()))
+            d = core.document(sha)
+            truth = {k: v["value"] for k, v in d["ensemble"].items()}
+            items = [dict(i) for i in d["items"]] or [{"descripcion": "X", "importe": "1.00"}]
+            items[0]["codigo"] = "ZZ-99871"
+            core.validate(sha, truth, {}, "t", items=items)
+            otro = core.add("copia.pdf", data + b"\n%x")[0]["sha"] if False else None
+            self.assertIn("ZZ-99871", core.learned_codes())
+            # la versión de lectura cambió: lo que se leyó antes de aprender ese código está «desactualizado» para los lectores ligeros
+            ligeros = [e for e, m in core.registry.items() if not m.heavy]
+            self.assertTrue(ligeros)
+            marks = {e: v for s_, e, v in core.q("SELECT sha, engine, ver FROM marks") if s_ == sha}
+            self.assertTrue(any(marks.get(e) != core.versions()[e] for e in ligeros if e in marks))
+
     def test_run_history_and_excel_sheets(self):
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)

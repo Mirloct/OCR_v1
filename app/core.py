@@ -173,7 +173,9 @@ class Core:
     # ---------- qué está ya mapeado
     def versions(self):
         """Huella de lo que determina cada lectura: si cambia, la lectura guardada queda desactualizada."""
-        parser = hashlib.sha256(self.code + json.dumps(self.diag.extra_patterns(), sort_keys=True).encode()).hexdigest()[:16]
+        # lo aprendido que se aplica al LEER: reglas de etiqueta y códigos de producto confirmados (si cambian, lo pendiente queda «desactualizado»)
+        aprendido = json.dumps([self.diag.extra_patterns(), sorted(self.learned_codes())], sort_keys=True, default=list).encode()
+        parser = hashlib.sha256(self.code + aprendido).hexdigest()[:16]
         # los modelos de visión devuelven los campos ellos mismos y tardan minutos: solo cambian si cambia el modelo
         return {i: e.label if e.heavy else parser for i, e in self.registry.items()}
 
