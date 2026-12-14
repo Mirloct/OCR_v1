@@ -1076,54 +1076,7 @@ class EndToEnd(unittest.TestCase):
             r = core.zona_celda(sha, 1, [0, 0, 1, 1], "importe")                # toda la página: algún motor lee algo
             self.assertIn("motores", r)
 
-    def test_flagging_model_errors(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            core = Core(tmp, OFFLINE)
-            nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".pdf"))
-            sha = core.add(nombre, data)[0]["sha"]
-            core.enqueue([sha]); core.wait()
-            d = core.document(sha, celdas=True)
-            truth = {k: v["value"] for k, v in d["ensemble"].items()}
-            truth["total"] = "999.99"                                   # el revisor corrige el total
-            items = [dict(i) for i in d["items"]]
-            for bad in ({"tipo": "no_existe", "campo": "total"}, {"tipo": "lectura", "campo": "xx"},
-                        {"tipo": "lectura", "linea": 0, "columna": "nada"}):
-                with self.assertRaises(ValueError):
-                    core.validate(sha, truth, {}, "t", items=items, errores=[bad])
-            self.assertEqual(core.errores_marcados(), [])               # nada se guardó con marcas inválidas
-            core.validate(sha, truth, {}, "t", items=items, errores=[{"tipo": "lectura", "campo": "total", "nota": "5 leído como 6"},
-                                                                       {"tipo": "campo_equivocado", "linea": 0, "columna": "importe"}])
-            m = core.errores_marcados()
-            self.assertEqual(len(m), 2)
-            campo = next(x for x in m if x["ambito"] == "campo")
-            self.assertEqual(campo["valor_correcto"], "999.99")
-            self.assertEqual(campo["nota"], "5 leído como 6")
-            self.assertTrue(set(campo["motores_mal"]) | set(campo["motores_bien"]))
-            self.assertIn("error_marcado", {e["tipo"] for e in core.validation(sha)["correcciones"]})
-            rev = core.document(sha)                                      # al reabrirla se ven las marcas y lo propuesto vs lo final
-            self.assertEqual(len(rev["validation"]["errores_marcados"]), 2)
-            self.assertEqual(rev["validation"]["truth"]["total"], "999.99")
-            self.assertIn("total", rev["validation"]["ensemble_at_review"])
-            r = core.errores_resumen()
-            self.assertEqual(r["total"], 2); self.assertEqual(r["por_tipo"]["lectura"], 1)
-            self.assertIn("linea.importe", r["por_campo"])
-            # una revisión posterior sin marcas reemplaza a la anterior (vale la última)
-            core.validate(sha, truth, {}, "t", items=items)
-            self.assertEqual(core.errores_marcados(), [])
-            from openpyxl import load_workbook
-            wb = load_workbook(io.BytesIO(export.xlsx(core)))
-            self.assertIn("Errores_marcados", wb.sheetnames); self.assertIn("Errores_resumen", wb.sheetnames)
 
-    def test_flagged_error_rate_lowers_confidence(self):
-        from app import confianza
-        voted = {"total": {"value": "10.00", "level": "acuerdo", "score": 1.0, "support": ["ppocr_v6", "easyocr"]}}
-        meta = {"ppocr_v6": {"family": "paddle", "prior": 0.8}, "easyocr": {"family": "easy", "prior": 0.7}}
-        base = confianza.evaluar(voted, {}, [], [], [], meta, {})["campos"]["total"]["p"]
-        flagged = confianza.evaluar(voted, {}, [], [], [], meta, {}, {"total": {"docs": 5, "de": 10}})["campos"]["total"]
-        self.assertLess(flagged["p"], base)
-        self.assertTrue(any("señalaste" in w for w in flagged["motivos"]))
-        few = confianza.evaluar(voted, {}, [], [], [], meta, {}, {"total": {"docs": 2, "de": 10}})["campos"]["total"]["p"]
-        self.assertEqual(few, base)                                      # con menos de 3 casos no se penaliza
 
     def test_template_recognition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1145,10 +1098,34 @@ class EndToEnd(unittest.TestCase):
         voted = {"total": {"value": "10.00", "level": "acuerdo", "score": 0.7, "support": ["ppocr_v6", "easyocr"]}}
         meta = {"ppocr_v6": {"family": "paddle", "prior": 0.8}, "easyocr": {"family": "easy", "prior": 0.7}}
         base = confianza.evaluar(voted, {}, [], [], [], meta, {})["campos"]["total"]["p"]
-        si = confianza.evaluar(voted, {}, [], [], [], meta, {}, None, {"total": {"valor": "10.00"}})["campos"]["total"]["p"]
-        no = confianza.evaluar(voted, {}, [], [], [], meta, {}, None, {"total": {"valor": "12.00"}})["campos"]["total"]
+        si = confianza.evaluar(voted, {}, [], [], [], meta, {}, {"total": {"valor": "10.00"}})["campos"]["total"]["p"]
+        no = confianza.evaluar(voted, {}, [], [], [], meta, {}, {"total": {"valor": "12.00"}})["campos"]["total"]
         self.assertGreater(si, base); self.assertLess(no["p"], base)
         self.assertTrue(any("zona aprendida" in w for w in no["motivos"]))
+
+    def test_table_zone_rebuilds_lines_and_is_learned_per_issuer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp, OFFLINE)
+            def seg(t, x0, y, x1=None):
+                return {"p": 1, "x0": x0, "x1": x1 or x0 + 0.1, "y0": y, "y1": y + 0.02, "t": t}
+            # pie de página y encabezado fuera de la zona (ensucian la glosa si se leen sin zona); tabla entre y=0.30 y y=0.40
+            segs = [seg("RUC 20100070970", 0.1, 0.05), seg("Cant", 0.1, 0.30), seg("Descripcion", 0.2, 0.30), seg("Importe", 0.8, 0.30),
+                    seg("2", 0.1, 0.34), seg("UNIDAD", 0.15, 0.34), seg("TORNILLO 3 PULGADAS", 0.3, 0.34), seg("10.00", 0.7, 0.34), seg("20.00", 0.8, 0.34),
+                    seg("Pagina 1 de 1 GRACIAS POR SU COMPRA", 0.1, 0.90)]
+            z = {"p": 1, "box": [0.05, 0.28, 0.95, 0.40]}
+            items, _ = core._leer_tabla(segs, z)
+            self.assertEqual(len(items), 1); self.assertEqual(items[0]["importe"], "20.00")
+            self.assertNotIn("GRACIAS", items[0]["descripcion"])
+            self.assertEqual(core._clean_regions({"detalle": z})["detalle"]["p"], 1)       # «detalle» es una zona válida y se aprende
+            core.diag.set_template("20100070970", {"detalle": z})
+            self.assertEqual(core.diag.templates()["20100070970"]["detalle"]["n"], 1)
+            core._segments = lambda sha: {"ppocr_v6": segs}
+            res = {"ppocr_v6": {"fields": {"ruc_emisor": "20100070970"}, "items": [{"descripcion": "RUIDO", "importe": None}], "cuotas": []}}
+            out = core._con_zona_detalle("x", res)
+            self.assertEqual(out["ppocr_v6"]["items"][0]["importe"], "20.00"); self.assertTrue(out["ppocr_v6"]["zona_detalle"])
+            otro = {"ppocr_v6": {"fields": {"ruc_emisor": "20512345678"}, "items": [{"descripcion": "RUIDO"}], "cuotas": []}}
+            self.assertEqual(core._con_zona_detalle("x", otro)["ppocr_v6"]["items"][0]["descripcion"], "RUIDO")   # otro emisor: no cambia
+            self.assertEqual(core.descripcion_tendencia()["facturas"], [])
 
     def test_issuer_name_must_not_be_an_address(self):
         from app import ensemble, extract

@@ -241,7 +241,7 @@ def _razon_generica(v, meta):
     return "Pocos motores independientes respaldan este valor."
 
 
-def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats, tasas=None, zonas=None):
+def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats, zonas=None):
     """Confianza del OCR (sin tener en cuenta revisiones humanas)."""
     values = {k: v["value"] for k, v in voted.items()}
     cuadra = _cuadra(values)
@@ -263,11 +263,6 @@ def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats, tasas=N
             else:
                 p *= 0.75
                 why = list(why or []) + [f"la zona aprendida de este emisor dice «{str(z['valor'])[:40]}»"]
-        t = (tasas or {}).get(f)
-        if p and t and t["docs"] >= 3 and t["docs"] / t["de"] >= 0.10:
-            # el revisor ya señaló que el modelo se equivoca en este campo: se hereda a las facturas que aún no revisó
-            p *= 1 - 0.5 * min(t["docs"] / t["de"], 0.6)
-            why = list(why or []) + [f"señalaste errores del modelo en este campo en {t['docs']} de {t['de']} facturas revisadas"]
         if p is None and (f in CLAVE_CRITICA or f in CLAVE_BLANDA):
             p = 0.0  # un campo clave que falta es el peor caso, no un dato omitido
             why = why or ["falta"]

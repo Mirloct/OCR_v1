@@ -483,7 +483,7 @@ class Core:
         return out
 
     # ---------- lectura
-    def results_for(self, sha):
+    def results_for(self, sha, zona=True):
         """({motor: resultado}, {motor: error}). Los resultados ya decodificados se guardan en memoria: decodificar
         el texto de cada motor de cada factura en cada consulta era lo que más tardaba con muchas facturas."""
         ok, errors = {}, {}
@@ -506,7 +506,78 @@ class Core:
                     while len(self._rcache) > 4000:
                         self._rcache.popitem(last=False)
             ok[eid] = dict(hit)  # copia superficial: quien la recibe no daña la guardada
+        if zona and ok:
+            ok = self._con_zona_detalle(sha, ok)
         return ok, errors
+
+    def _ruc_de(self, res):
+        """RUC emisor por mayoría simple entre los motores (solo para buscar la plantilla; el voto real es aparte)."""
+        c = Counter(r["fields"].get("ruc_emisor") for r in res.values() if extract.valid_ruc(r["fields"].get("ruc_emisor") or ""))
+        return c.most_common(1)[0][0] if c else None
+
+    def _con_zona_detalle(self, sha, res):
+        """Aprendizaje de la tabla de detalle: si ya marcaste la zona «Descripción y cuotas» en facturas de este emisor, las líneas se
+        vuelven a armar con SOLO lo que cada motor leyó dentro de esa zona (sin encabezados, pies ni sellos que ensucian la glosa).
+        Si la zona no rinde líneas en esta factura (otro diseño), se deja la lectura original."""
+        tpls = self.diag.templates()
+        if not tpls:
+            return res
+        ruc = self._ruc_de(res)
+        z = (tpls.get(ruc) or {}).get("detalle") if ruc else None
+        if not z or self.validation(sha):
+            return res
+        segs = self._segments(sha)
+        out = dict(res)
+        for eid, r in res.items():
+            if eid == "xml_ubl" or eid not in segs:
+                continue
+            items, cuotas = self._leer_tabla(segs[eid], z)
+            if items:
+                out[eid] = {**r, "items": items, "cuotas": cuotas or r.get("cuotas", []), "zona_detalle": True}
+        return out
+
+    @staticmethod
+    def _leer_tabla(segs, z):
+        """(líneas, cuotas) que salen de los segmentos dentro de la zona de la tabla."""
+        from .diagnostics import _inside
+        dentro = [x for x in segs if _inside(x, z["p"], z["box"])]
+        if not dentro:
+            return [], []
+        return extract.parse_fields(dentro, None, tabla=True)[2], extract.parse_fields(dentro, None, tabla=False)[3]
+
+    def descripcion_tendencia(self):
+        """¿Va disminuyendo el error en la descripción? Por factura revisada (en orden): líneas, líneas cuya descripción tuviste que corregir,
+        quitadas o agregadas, y si ya había zona de tabla aprendida de ese emisor."""
+        ultimo = {}
+        for sha, ts, data in self.q("SELECT sha, ts, data FROM validations ORDER BY id"):
+            ultimo[sha] = (ts, json.loads(data))
+        filas = []
+        for sha, (ts, v) in sorted(ultimo.items(), key=lambda kv: kv[1][0]):
+            ev = [e for e in v.get("correcciones") or [] if e.get("tipo") == "linea"]
+            n = len(v.get("items") or [])
+            mal = len({e["linea"] for e in ev if e.get("accion") == "editada" and e.get("campo") == "descripcion"}) \
+                + sum(1 for e in ev if e.get("accion") in ("quitada", "agregada"))
+            filas.append({"n": len(filas) + 1, "lineas": n, "corregidas": min(mal, max(n, mal)),
+                          "zona": "detalle" in (v.get("regions") or {})})
+        def tasa(rs):
+            ln = sum(r["lineas"] for r in rs)
+            return round(100 * sum(r["corregidas"] for r in rs) / ln, 1) if ln else None
+        k = max(1, min(5, len(filas) // 2))
+        return {"facturas": filas, "primeras": tasa(filas[:k]), "ultimas": tasa(filas[-k:]) if len(filas) > k else None, "k": k,
+                "con_zona": tasa([r for r in filas if r["zona"]]), "sin_zona": tasa([r for r in filas if not r["zona"]])}
+
+    def zona_tabla(self, sha, pagina, box):
+        """Lo que cada motor arma como líneas y cuotas dentro de la zona marcada para «Descripción y cuotas»."""
+        z = self._clean_regions({"detalle": {"p": pagina, "box": box}})["detalle"]
+        motores = {}
+        for eid, segs in self._segments(sha).items():
+            items, cuotas = self._leer_tabla(segs, z)
+            if items or cuotas:
+                motores[eid] = {"items": items, "cuotas": cuotas}
+        # propuesta: el motor con más líneas leídas con importe; empata el de mayor prior
+        mejor = max(motores.items(), key=lambda kv: (sum(1 for i in kv[1]["items"] if i.get("importe")), len(kv[1]["items"]),
+                                                       self.registry[kv[0]].prior if kv[0] in self.registry else 0), default=(None, None))
+        return {"p": z["p"], "box": z["box"], "motores": motores, "propuesta": mejor[1], "motor": mejor[0]}
 
     def learned_corrections(self):
         """(pares, confusiones) que salen de todo lo que corregiste a mano en texto: palabra mal leída → palabra correcta."""
@@ -606,7 +677,7 @@ class Core:
             zonas, plantilla = self._reconocer_plantilla(self._zonas_aprendidas(sha, ref), ref)
             if reviewed:
                 zonas = {}
-        conf_ocr = confianza.evaluar(voted, res, best_items[1]["items"], issues, suggestions, self.meta(), stats, self.tasas_error(),
+        conf_ocr = confianza.evaluar(voted, res, best_items[1]["items"], issues, suggestions, self.meta(), stats,
                                      zonas if plantilla and plantilla["comparados"] >= 2 else None) if voted else None
         conf = (confianza.verificada(conf_ocr) if reviewed else conf_ocr) if conf_ocr else None
         return {"sha": sha, "name": name, "kind": kind, "confidence": conf, "confidence_ocr": conf_ocr, "size": size, "pages": npages, "error": error,
@@ -617,11 +688,6 @@ class Core:
                 **({"items_cand": self._candidatos_celdas(items, res)} if celdas else {})}
 
     COLUMNAS = ("cantidad", "unidad", "codigo", "descripcion", "valor_unitario", "importe")
-    # Taxonomía corta y excluyente de errores señalables (basada en las usadas en extracción de documentos y OCR: sustitución/omisión de
-    # caracteres, valor tomado de otra etiqueta, dato no respaldado por el documento, dato omitido, mal formato, fragmentado/mezclado)
-    TIPOS_ERROR = {"lectura": "Caracteres mal leídos", "campo_equivocado": "Tomó otro dato", "inventado": "No está en la factura",
-                   "faltante": "Está en la factura y no lo leyó", "formato": "Mal formato (fecha, monto, moneda)",
-                   "fragmentado": "Cortado o mezclado con otro texto", "otro": "Otro"}
 
     @staticmethod
     def _clave_celda(col, v):
@@ -630,91 +696,10 @@ class Core:
             return n if n is not None else str(v).strip().lower()
         return " ".join(str(v).lower().split())
 
-    @classmethod
-    def _clean_errores(cls, errores):
-        """Errores del modelo señalados por el revisor: [{campo | (linea, columna), tipo, nota}]."""
-        if errores is None:
-            return []
-        if not isinstance(errores, list) or len(errores) > 400:
-            raise ValueError("Errores señalados no válidos")
-        out = []
-        for e in errores:
-            if not isinstance(e, dict) or e.get("tipo") not in cls.TIPOS_ERROR:
-                raise ValueError("Tipo de error no válido")
-            item = {"tipo": e["tipo"], "nota": str(e.get("nota") or "")[:300]}
-            if e.get("columna") is not None:
-                if e["columna"] not in cls.COLUMNAS or not isinstance(e.get("linea"), int) or not 0 <= e["linea"] < 500:
-                    raise ValueError("Celda señalada no válida")
-                item.update(ambito="celda", linea=e["linea"], columna=e["columna"])
-            elif e.get("campo") in extract.FIELDS:
-                item.update(ambito="campo", campo=e["campo"])
-            else:
-                raise ValueError("Campo señalado no válido")
-            out.append(item)
-        return out
 
-    def _enriquecer_errores(self, d, truth, items_final, errores):
-        """Agrega a cada marca lo que el comité propuso, lo correcto y qué motores fallaron o acertaron en ese dato."""
-        res, out = d["results"], []
-        cand = self._candidatos_celdas(items_final, res) if any(e["ambito"] == "celda" for e in errores) and items_final else []
-        for e in errores:
-            m = dict(e)
-            if e["ambito"] == "campo":
-                f, final = e["campo"], truth.get(e["campo"])
-                m["valor_comite"] = (d["ensemble"].get(f) or {}).get("value")
-                m["valor_correcto"] = final
-                lectura = {eid: r["fields"].get(f) for eid, r in res.items()}
-                m["motores_bien"] = sorted(x for x, v in lectura.items() if v is not None and extract.compare_key(f, v) == extract.compare_key(f, final))
-                m["motores_mal"] = sorted(x for x, v in lectura.items() if x not in m["motores_bien"] and (v is not None or final is not None))
-            else:
-                n, c = e["linea"], e["columna"]
-                fila = (items_final or [])[n] if items_final and n < len(items_final) else {}
-                final = fila.get(c)
-                m["valor_correcto"] = final
-                m["valor_comite"] = ((d["items_ocr"] or [])[n].get(c) if n < len(d["items_ocr"] or []) else None)
-                bien, mal = set(), set()
-                for o in (cand[n][c] if n < len(cand) else []):
-                    (bien if final is not None and self._clave_celda(c, o["value"]) == self._clave_celda(c, final) else mal).update(o["engines"])
-                m["motores_bien"], m["motores_mal"] = sorted(bien), sorted(mal - bien)
-            out.append(m)
-        return out
 
-    def errores_marcados(self):
-        """Todas las marcas de error de la última revisión de cada factura (conservadas aunque la factura salga de la lista)."""
-        last = {}
-        for sha, data in self.q("SELECT sha, data FROM validations ORDER BY id"):
-            last[sha] = data
-        out = []
-        for sha, data in last.items():
-            v = json.loads(data)
-            for m in v.get("errores_marcados") or []:
-                out.append({"sha": sha, "archivo": v.get("name"), **m})
-        return out
 
-    def errores_resumen(self):
-        marcas, validadas = self.errores_marcados(), len(set(r[0] for r in self.q("SELECT sha FROM validations")))
-        por_tipo, por_campo, por_motor = Counter(), {}, {}
-        for m in marcas:
-            por_tipo[m["tipo"]] += 1
-            k = m.get("campo") or "linea." + m["columna"]
-            por_campo.setdefault(k, Counter())[m["tipo"]] += 1
-            for e in m.get("motores_mal") or []:
-                por_motor.setdefault(e, Counter())[m["tipo"]] += 1
-        return {"validadas": validadas, "total": len(marcas), "tipos": self.TIPOS_ERROR, "por_tipo": dict(por_tipo),
-                "por_campo": {k: dict(v) for k, v in por_campo.items()}, "por_motor": {k: dict(v) for k, v in por_motor.items()}}
 
-    def tasas_error(self):
-        """Por campo: en cuántas facturas revisadas el revisor señaló un error del modelo. Baja la confianza de ese campo en facturas
-        nuevas (la corrección se hereda a lo pendiente). Las celdas de la tabla de líneas cuentan para «descripcion»."""
-        key = (self.rev_user,)
-        if getattr(self, "_tasas", (None,))[0] == key:
-            return self._tasas[1]
-        docs, total = {}, len(set(r[0] for r in self.q("SELECT sha FROM validations")))
-        for m in self.errores_marcados():
-            docs.setdefault("descripcion" if m["ambito"] == "celda" else m["campo"], set()).add(m["sha"])
-        out = {f: {"docs": len(v), "de": total} for f, v in docs.items()}
-        self._tasas = (key, out)
-        return out
 
     def _candidatos_celdas(self, items, res):
         """Por cada línea mostrada y cada columna: lo que leyó cada motor en esa línea (alineadas por parecido/orden), sin
@@ -766,7 +751,7 @@ class Core:
             tpl = self.diag.templates().get(ruc) if ruc and extract.valid_ruc(ruc) else None
             if not tpl:
                 return {}
-            got = self.zona(sha, {k: {"p": t["p"], "box": t["box"]} for k, t in tpl.items()})
+            got = self.zona(sha, {k: {"p": t["p"], "box": t["box"]} for k, t in tpl.items() if k != "detalle"})
             return {k: {**v, "veces": tpl[k]["n"]} for k, v in got.items() if v["valor"] is not None}
         except Exception as e:  # una plantilla dañada no debe impedir abrir la factura
             self.diag.event("error_plantilla", sha=sha, error=self.diag.error_info(e))
@@ -914,7 +899,7 @@ class Core:
             casos.append((d["confidence_ocr"]["global"]["p"], ok))
         return confianza.calibracion(casos)
 
-    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None, regions=None, segundos=None, errores=None):
+    def validate(self, sha, truth, chosen, reviewer, note="", background=False, items=None, regions=None, segundos=None):
         d = self.document(sha)
         if not d or not d["results"]:
             raise ValueError("El documento no tiene resultados que validar")
@@ -937,10 +922,8 @@ class Core:
         # Registro de corrección: qué propuso el comité y qué hizo la persona (campos, líneas, texto, sugerencias, zonas)
         eventos = conocimiento.correcciones(d, clean, items_final if items_final is not None else d["items_ocr"], chosen_ok,
                                             regions_final, d["suggestions"], segundos)
-        marcas = self._enriquecer_errores(d, clean, items_final if items_final is not None else d["items_ocr"], self._clean_errores(errores))
-        eventos += [{**m, "tipo": "error_marcado", "tipo_error": m["tipo"]} for m in marcas]
         payload = {"truth": clean, "kind": d["kind"], "name": d["name"], "ensemble_at_review": snapshot, "note": str(note)[:1000],
-                   "items": items_final, "regions": regions_final, "correcciones": eventos, "errores_marcados": marcas,
+                   "items": items_final, "regions": regions_final, "correcciones": eventos,
                    "resumen_correcciones": conocimiento.resumen_correcciones(eventos),
                    "chosen": chosen_ok}
         self.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
@@ -968,13 +951,13 @@ class Core:
                 p, box = int(r["p"]), [min(1.0, max(0.0, float(v))) for v in r["box"]]
             except (KeyError, TypeError, ValueError):
                 raise ValueError("Zona no válida")
-            if k in extract.FIELDS and p >= 1 and len(box) == 4 and box[0] < box[2] and box[1] < box[3]:
+            if (k in extract.FIELDS or k == "detalle") and p >= 1 and len(box) == 4 and box[0] < box[2] and box[1] < box[3]:
                 out[k] = {"p": p, "box": [round(v, 4) for v in box]}
         return out
 
     def _segments(self, sha):
         out = {}
-        for eid in self.results_for(sha)[0]:
+        for eid in self.results_for(sha, zona=False)[0]:
             segs = (((self.diag.reading(sha, eid) or {}).get("resultado")) or {}).get("segments")
             if segs:
                 out[eid] = segs

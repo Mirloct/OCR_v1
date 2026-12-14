@@ -156,8 +156,6 @@ def make_handler(core, token):
             if path in STATIC:
                 name, ctype = STATIC[path]
                 return self.send(200, (ROOT / "web" / name).read_bytes(), ctype)
-            if path == "/api/errores":
-                return self.send(200, core.errores_resumen())
             if path == "/api/progress":  # consulta barata para la barra de avance (sin recalcular la tabla)
                 return self.send(200, {**core.progreso(), "rev": core.rev_user + core.rev_work})
             if path == "/api/state":
@@ -201,6 +199,8 @@ def make_handler(core, token):
                                  attachment(blob, "zip", "diagnostico_completo" if full else "diagnostico_anonimo", core))
             if path == "/api/actividad":
                 return self.send(200, {"items": core.actividad_lista()})
+            if path == "/api/descripcion":
+                return self.send(200, core.descripcion_tendencia())
             if path == "/api/salud":
                 return self.send(200, core.salud())
             if path == "/api/export_status":
@@ -272,13 +272,15 @@ def make_handler(core, token):
                     t0 = time.perf_counter()
                     core.validate(data["sha"], data["truth"], data.get("chosen"), data.get("reviewer", ""),
                                   data.get("note", ""), background=True, items=data.get("items"), regions=data.get("regions"),
-                                  segundos=data.get("segundos"), errores=data.get("errores"))
+                                  segundos=data.get("segundos"))
                     return self.send(200, {"ok": True, "servidor_s": round(time.perf_counter() - t0, 3)})
                 if url.path == "/api/error_pagina":  # la propia página avisa si algo falló al cargar o al usarse
                     core.diag.event("error_pagina", mensaje=str(data.get("mensaje", ""))[:300], donde=str(data.get("donde", ""))[:200],
                                     agente=str(data.get("agente", ""))[:120])
                     core.actividad("aviso", "La página tuvo un error al cargar: " + str(data.get("mensaje", ""))[:160] + " (Ctrl+F5; si sigue, avisar)")
                     return self.send(200, {"ok": True})
+                if url.path == "/api/zona_tabla":
+                    return self.send(200, core.zona_tabla(data["sha"], data["page"], data["box"]))
                 if url.path == "/api/zona_celda":
                     return self.send(200, core.zona_celda(data["sha"], data["page"], data["box"], data["columna"]))
                 if url.path == "/api/zona":

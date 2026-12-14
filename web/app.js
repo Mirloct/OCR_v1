@@ -23,7 +23,7 @@ function conf(c, extra = "") {
     el("i", {style: `width:${c.nivel === "verificada" ? 100 : Math.round((c.p || 0) * 100)}%`}),
     el("b", {text: (CONF[c.nivel] || c.nivel) + (p && c.nivel !== "verificada" ? " " + p : "") + extra}));
 }
-const NAME = {numero: "Serie-número", tipo_documento: "Tipo", emisor: "Emisor", ruc_emisor: "RUC emisor",
+const NAME = {detalle: "Descripción y cuotas (tabla)", numero: "Serie-número", tipo_documento: "Tipo", emisor: "Emisor", ruc_emisor: "RUC emisor",
   direccion_emisor: "Dirección emisor", receptor: "Receptor", ruc_receptor: "RUC receptor", fecha_emision: "Fecha emisión",
   fecha_vencimiento: "Vencimiento", moneda: "Moneda", forma_pago: "Forma de pago", subtotal: "Subtotal", igv: "IGV",
   total: "Total", pendiente: "Neto pendiente", detraccion: "Detracción"};
@@ -379,6 +379,10 @@ async function renderSummary() {
 async function renderDiagnostics() {
   const d = await api("diagnostico");
   $("datadir").textContent = d.carpeta;
+  const t = await api("descripcion"), pc = v => v == null ? "—" : v + " %";
+  $("desctend").textContent = !t.facturas.length ? "Valida facturas para medir si la lectura de la descripción mejora."
+    : `Líneas cuya descripción tuviste que corregir (o quitar/agregar): primeras ${t.k} facturas ${pc(t.primeras)} → últimas ${t.k} ${pc(t.ultimas)}. ` +
+      `Con zona de tabla marcada: ${pc(t.con_zona)} · sin zona: ${pc(t.sin_zona)}. Facturas revisadas: ${t.facturas.length}.`;
   $("rcainfo").textContent = d.documentos_validados
     ? `Sobre ${d.documentos_validados} documentos validados. Detalle en reporte_rca.md.`
     : "Valida facturas para ver por qué falla cada motor.";
@@ -414,7 +418,8 @@ async function load(sha) {
   page = 1; touched = false; inicioRevision = Date.now();
   confirmaVacios = null; $("save").textContent = "Guardar validación y seguir"; $("saved").style.color = "";
   $("pick").value = sha; $("saved").textContent = ""; $("note").value = doc.validation?.note || "";
-  regions = JSON.parse(JSON.stringify(doc.validation?.regions || {})); errCampo = Object.fromEntries((doc.validation?.errores_marcados || []).filter(m => m.ambito === "campo").map(m => [m.campo, m.tipo])); zonaActiva = null; $("stage").classList.remove("marcando");
+  regions = JSON.parse(JSON.stringify(doc.validation?.regions || {})); zonaActiva = null; $("stage").classList.remove("marcando");
+  $("zonatabla").textContent = regions.detalle ? "▭ Zona de la tabla ✓" : "▭ Marcar zona de Descripción y cuotas";
   showPage(); renderFields(); pintarZonas();
 }
 
@@ -467,20 +472,6 @@ const celda = (n, campo, i, ancho, ayuda) => el("input", {class: "numitem", "dat
   "aria-label": campo.replace("_", " ") + " de la línea " + (n + 1), style: `width:${ancho}`, inputmode: ["cantidad", "valor_unitario", "importe"].includes(campo) ? "decimal" : "text",
   oninput: () => { touched = true; }});
 // ---- elegir, celda por celda, lo que dice la factura entre lo que leyó cada motor (o marcarlo en la imagen)
-// ---- «Se equivocó»: el revisor señala qué tipo de error cometió el modelo (se guarda y se usa para diagnosticar y bajar confianza)
-const TIPOS_ERROR = {lectura: "Caracteres mal leídos", campo_equivocado: "Tomó otro dato", inventado: "No está en la factura",
-  faltante: "Está y no lo leyó", formato: "Mal formato (fecha, monto…)", fragmentado: "Cortado o mezclado", otro: "Otro"};
-let errCampo = {};   // campo → tipo de error señalado en esta factura
-function menuError(btn, actual, alElegir) {
-  document.querySelectorAll(".candmenu").forEach(m => m.remove());
-  const menu = el("div", {class: "candmenu"}, el("div", {class: "muted", text: "¿Qué hizo mal el modelo?"}),
-    ...Object.entries(TIPOS_ERROR).map(([k, t]) => el("button", {type: "button", class: "cand" + (actual === k ? " sel" : ""), "data-tipo": k,
-      onclick: () => { touched = true; menu.remove(); alElegir(k); }}, el("span", {text: t}))),
-    actual ? el("button", {type: "button", class: "btn ghost", "data-tipo": "", text: "Quitar la marca", onclick: () => { menu.remove(); alElegir(null); }}) : null);
-  document.body.append(menu);
-  const r = btn.getBoundingClientRect();
-  Object.assign(menu.style, {left: Math.max(8, Math.min(r.left, innerWidth - 400)) + "px", top: r.bottom + scrollY + 2 + "px"});
-}
 const CELDAS = {cantidad: "Cantidad", unidad: "Unidad", codigo: "Código", descripcion: "Descripción", valor_unitario: "V. unitario", importe: "Importe"};
 function menuCelda(btn, n, campo) {
   document.querySelectorAll(".candmenu").forEach(m => m.remove());
@@ -491,21 +482,18 @@ function menuCelda(btn, n, campo) {
     ...(c.length ? c.map(o => el("button", {type: "button", class: "cand" + (String(actual ?? "") === o.value ? " sel" : ""), onclick: () => {
       work[n][campo] = o.value; touched = true; menu.remove(); renderItems();
     }}, el("span", {text: o.value}), el("small", {text: o.engines.map(label).join(", ")}))) : [el("div", {class: "muted", text: "Ningún motor leyó este dato en esta línea."})]),
-    el("button", {type: "button", class: "btn ghost", text: "▭ Marcarlo en la imagen", onclick: () => { menu.remove(); activarZonaCelda(n, campo); }}),
-    el("button", {type: "button", class: "btn ghost errbtn" + ((work[n]._e || {})[campo] ? " on" : ""), "data-errcelda": campo,
-      text: (work[n]._e || {})[campo] ? "⚑ Error señalado: " + TIPOS_ERROR[work[n]._e[campo]] + " (cambiar)" : "⚑ Se equivocó aquí",
-      onclick: () => { menu.remove(); menuError(btn, (work[n]._e || {})[campo], t => { work[n]._e = {...(work[n]._e || {})}; if (t) work[n]._e[campo] = t; else delete work[n]._e[campo]; renderItems(); }); }}));
+    el("button", {type: "button", class: "btn ghost", text: "▭ Marcarlo en la imagen", onclick: () => { menu.remove(); activarZonaCelda(n, campo); }}));
   document.body.append(menu);
   const r = btn.getBoundingClientRect();
   Object.assign(menu.style, {left: Math.max(8, Math.min(r.left, innerWidth - 400)) + "px", top: r.bottom + scrollY + 2 + "px"});
 }
-document.addEventListener("click", e => { if (!e.target.closest(".candmenu, .celdabtn, .errbtn")) document.querySelectorAll(".candmenu").forEach(m => m.remove()); });
+document.addEventListener("click", e => { if (!e.target.closest(".candmenu, .celdabtn")) document.querySelectorAll(".candmenu").forEach(m => m.remove()); });
 const conSel = (n, campo, control) => {
   const c = (work[n]._c || {})[campo] || [];
   return el("div", {class: "celdasel"}, control,
-    el("button", {class: "celdabtn" + (c.length > 1 ? " disc" : "") + ((work[n]._e || {})[campo] ? " err" : ""), type: "button",
+    el("button", {class: "celdabtn" + (c.length > 1 ? " disc" : ""), type: "button",
       title: c.length > 1 ? `Los motores no coinciden (${c.length} lecturas distintas): elige la correcta o márcala en la imagen` : "Elegir entre lo que leyó cada motor o marcarlo en la imagen",
-      text: ((work[n]._e || {})[campo] ? "⚑ " : "") + (c.length > 1 ? `▾ ${c.length}` : "▾"), onclick: e => menuCelda(e.currentTarget, n, campo)}));
+      text: (c.length > 1 ? `▾ ${c.length}` : "▾"), onclick: e => menuCelda(e.currentTarget, n, campo)}));
 };
 function activarZonaCelda(n, campo) {
   if (!["pdf", "image"].includes(doc.kind)) { toast("Este documento no tiene imagen sobre la cual marcar"); return; }
@@ -544,6 +532,19 @@ function pintarZonas() {
   capa.replaceChildren(...Object.entries(regions).filter(([, r]) => r.p === page).map(([f, r]) => el("div", {class: "zona", title: NAME[f],
     style: `left:${r.box[0] * 100}%;top:${r.box[1] * 100}%;width:${(r.box[2] - r.box[0]) * 100}%;height:${(r.box[3] - r.box[1]) * 100}%`}, el("span", {text: NAME[f]}))));
 }
+async function zonaTabla(box) {
+  const r = await api("zona_tabla", {sha: doc.sha, page, box});
+  regions.detalle = {p: page, box: box.map(v => +v.toFixed(4))}; touched = true; pintarZonas();
+  document.querySelectorAll('.zonabtn[data-field="detalle"]').forEach(b => { b.textContent = "▭ Zona de la tabla ✓"; });
+  const p = r.propuesta;
+  if (!p || !(p.items.length || p.cuotas.length)) { toast("No se pudieron armar líneas con el texto de esa zona: queda marcada para el aprendizaje; escribe las líneas a mano."); return; }
+  syncItems();
+  if (p.items.length) work = p.items.map(i => ({...i}));
+  if (p.cuotas.length) doc.cuotas = p.cuotas;
+  renderItems();
+  const otros = Object.entries(r.motores).map(([m, v]) => `${label(m)}: ${v.items.length} línea(s)`).join(" · ");
+  toast(`Tabla leída solo desde la zona (${label(r.motor)}): ${p.items.length} línea(s), ${p.cuotas.length} cuota(s). ${otros}. Revisa y corrige: la zona se aprende para este emisor.`);
+}
 function activarZona(f, btn) {
   if (!["pdf", "image"].includes(doc.kind)) { toast("Este documento no tiene imagen sobre la cual marcar"); return; }
   zonaActiva = zonaActiva === f ? null : f;
@@ -567,6 +568,7 @@ function iniciarZonas() {
     ini = null; sel.style.display = "none";
     if (box[2] - box[0] < 0.01 || box[3] - box[1] < 0.005) { toast("La zona es muy pequeña: arrastra sobre el texto"); return; }
     const f = zonaActiva, fila = FILAS[f];
+    if (f === "detalle") { zonaActiva = null; stage.classList.remove("marcando"); document.querySelectorAll(".zonabtn").forEach(b => b.classList.remove("on")); return zonaTabla(box); }
     zonaActiva = null; stage.classList.remove("marcando"); document.querySelectorAll(".zonabtn").forEach(b => b.classList.remove("on"));
     if (f.startsWith("item:")) {   // zona de una celda de la tabla de líneas
       const [, n, campo] = f.split(":"), r = await api("zona_celda", {sha: doc.sha, page, box, columna: campo});
@@ -641,12 +643,8 @@ function renderFields() {
     const marcar = el("button", {class: "btn ghost zonabtn", type: "button", title: "Dibuja un rectángulo sobre la imagen donde está la respuesta: lee ese texto y le enseña al modelo dónde buscar",
       text: regions[f] ? "▭ Zona ✓" : "▭ Marcar zona", onclick: () => activarZona(f, marcar)});
     marcar.dataset.field = f;
-    const err = el("button", {class: "btn ghost errbtn" + (errCampo[f] ? " on" : ""), type: "button", "data-errcampo": f,
-      title: "Señala que el modelo se equivocó en este campo y de qué forma: sirve para diagnosticar y para desconfiar de este campo en otras facturas",
-      text: errCampo[f] ? "⚑ " + TIPOS_ERROR[errCampo[f]] : "⚑ Se equivocó",
-      onclick: () => menuError(err, errCampo[f], t => { if (t) errCampo[f] = t; else delete errCampo[f]; err.className = "btn ghost errbtn" + (t ? " on" : ""); err.textContent = t ? "⚑ " + TIPOS_ERROR[t] : "⚑ Se equivocó"; })});
     return el("tr", {}, el("td", {class: "name", text: NAME[f] + (state.critical.includes(f) ? " *" : "")},
-      blind ? null : conf(doc.confidence?.campos?.[f]), blind ? null : el("div", {}, tag(ens.level, LEVEL[ens.level])), marcar, err), el("td", {}, input, cands));
+      blind ? null : conf(doc.confidence?.campos?.[f]), blind ? null : el("div", {}, tag(ens.level, LEVEL[ens.level])), marcar), el("td", {}, input, cands));
   });
   const g = doc.confidence?.global;
   const pl = doc.plantilla;
@@ -656,7 +654,6 @@ function renderFields() {
       text: pl.reconocida ? `  📍 Plantilla reconocida (${pl.coinciden}/${pl.comparados} campos coinciden)` : `  ⚠ Mismo emisor pero otro diseño (${pl.coinciden}/${pl.comparados}): no se usó su plantilla`})]));
   table($("fields"), ["Campo (* crítico)", "Valor final y propuestas por motor"], rows);
   work = doc.items.map((i, n) => ({...i, _c: (doc.items_cand || [])[n]}));
-  for (const m of (doc.validation?.errores_marcados || [])) if (m.ambito === "celda" && work[m.linea]) work[m.linea]._e = {...(work[m.linea]._e || {}), [m.columna]: m.tipo};
   renderItems();
   renderSuggestions();
   const t = $("tpick");
@@ -698,11 +695,9 @@ async function save() {
   syncItems();
   // una línea sin descripción ni montos no es una transacción: no se guarda como caja vacía
   const guardadas = work.filter(i => (i.descripcion || "").trim() || i.importe || i.valor_unitario || i.codigo);
-  const items = guardadas.map(({_c, _e, ...i}) => i);
-  const errores = [...Object.entries(errCampo).filter(([f]) => f in truth).map(([campo, tipo]) => ({campo, tipo})),
-    ...guardadas.flatMap((i, linea) => Object.entries(i._e || {}).map(([columna, tipo]) => ({linea, columna, tipo})))];
+  const items = guardadas.map(({_c, ...i}) => i);
   if (items.length < work.length) toast(`${work.length - items.length} línea(s) vacía(s) no se guardaron`);
-  const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => truth[f]));  // una zona sin valor no enseña nada
+  const zonas = Object.fromEntries(Object.entries(regions).filter(([f]) => f === "detalle" || truth[f]));  // una zona sin valor no enseña nada
   const btn = $("save"), sha = doc.sha, fases = [], T0 = performance.now();
   const paso = async (nombre, pct, fn) => {
     opMostrar("Guardando validación", pct, `${nombre}… (${seg(performance.now() - T0)} s)`, fases);
@@ -711,7 +706,7 @@ async function save() {
   btn.disabled = true; btn.textContent = "Guardando…";
   let servidor = null;
   try {
-    const r = await paso("Enviando y aprendiendo de tus correcciones", 15, () => api("validate", {sha, truth, chosen, items, regions: zonas, errores, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value}));
+    const r = await paso("Enviando y aprendiendo de tus correcciones", 15, () => api("validate", {sha, truth, chosen, items, regions: zonas, segundos: Math.round((Date.now() - inicioRevision) / 1000), reviewer: $("reviewer").value.trim(), note: $("note").value}));
     servidor = r.servidor_s;
   } catch (e) {
     aviso("No se guardó: " + e.message, true);     // el error queda visible junto al botón, no solo 5 s
@@ -770,6 +765,7 @@ $("reproc").onclick = guard(async () => {
   seleccion.clear(); await refresh();
 });
 $("cmpclose").onclick = () => $("cmp").close();
+$("zonatabla").onclick = () => { if (doc) activarZona("detalle"); };
 $("additem").onclick = () => { if (!doc) return; syncItems(); work.push({cantidad: null, unidad: null, codigo: null, descripcion: "", valor_unitario: null, importe: null}); touched = true; renderItems(); };
 $("purge").onclick = guard(async () => {
   const a = state.aprendizaje || {facturas_validadas: 0, reglas: 0};

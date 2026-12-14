@@ -132,8 +132,8 @@ En «Validar», cada celda de la tabla de líneas (cantidad, unidad, código, de
 Cada vez que termina un procesamiento se guarda una línea en `data/ejecuciones.jsonl` (no se borra con «Limpiar facturas»). El Excel trae dos hojas nuevas: **Ejecuciones** (inicio, fin, duración, documentos, tareas, segundos por documento y cuánto se había estimado al arrancar, con su error en %) y **Ejecuciones_motores** (tareas, segundos y % del tiempo de cada motor en cada ejecución; el de mayor % es el que hay que atacar para ganar velocidad).
 
 
-## ⚑ Se equivocó
-En cada campo (junto a «Marcar zona») y en el menú ▾ de cada celda de la tabla: elige qué hizo mal el modelo. Se guarda al validar, aparece en el Excel (hojas Errores_marcados y Errores_resumen) y ayuda a desconfiar de ese campo en otras facturas. En facturas ya revisadas verás «Modelo propuso → Final guardado».
+## Zona de Descripción y cuotas
+Sobre la tabla de detalle, pulsa «▭ Marcar zona de Descripción y cuotas» y arrastra un rectángulo sobre toda la tabla en la imagen. Las líneas y cuotas se vuelven a leer solo desde esa zona; corrige lo que haga falta y guarda. En las facturas siguientes del mismo emisor la tabla se lee sola desde esa zona. En Diagnóstico ves si el error de descripción va bajando.
 
 
 ## Salud, progreso de guardado y exportación

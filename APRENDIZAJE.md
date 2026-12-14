@@ -35,17 +35,15 @@ Decaimiento por antigüedad de las validaciones (deriva), reentrenar modelos de 
 Fuentes: LlamaIndex (feedback loops en extracción), AWS Builder Center (HITL y almacén de verdad de campo), ABBYY (IDP feedback loop), MLflow / LaunchDarkly / se-ml (versionado, compuertas y bucles de retroalimentación), DFKI (aprendizaje por retroalimentación para corrección post-extracción), Docsumo (corrección de caracteres con matrices de confusión).
 
 
-## Señalar cuándo se equivoca el modelo («⚑ Se equivocó»)
+## Zona de «Descripción y cuotas» (la tabla)
 
-Cada campo y cada celda de la tabla tienen un botón ⚑ para indicar **qué hizo mal el modelo**, no solo cuál es el valor correcto:
-caracteres mal leídos, tomó otro dato, no está en la factura, está y no lo leyó, mal formato, cortado o mezclado, otro.
-Al guardar, el sistema agrega a cada marca lo que propuso el comité, el valor final y **qué motores fallaron y cuáles acertaron**.
-
-Qué se hace con ello:
-- Queda en `data/correcciones.jsonl` (evento `error_marcado`, permanente y viaja en el paquete de aprendizaje) y en las hojas **Errores_marcados** y **Errores_resumen** del Excel (por tipo, campo y motor).
-- Si en ≥10 % de las facturas revisadas (mínimo 3) señalaste error en un campo, baja la confianza de ese campo en las facturas nuevas y lo explica.
-- Al reabrir una factura ya revisada se ven las marcas y «Modelo propuso → Final guardado».
-- Solo vale la última revisión de cada factura.
+La descripción es donde los motores más se confunden: el encabezado, el pie de página, sellos o textos vecinos se pegan a la glosa.
+En la revisión, el botón **▭ Marcar zona de Descripción y cuotas** (sobre la tabla) te deja dibujar un rectángulo sobre toda la tabla de detalle.
+- Cada motor vuelve a armar las líneas y cuotas usando **solo** lo que leyó dentro de esa zona; se propone el motor que mejor arma las líneas y tú corriges.
+- Al guardar, la zona se aprende **por emisor** (RUC) en `plantillas.json`. En las siguientes facturas de ese emisor (y en los reprocesos) las líneas se arman automáticamente desde esa zona, sin ruido de fuera de la tabla; si la zona no rinde líneas (otro diseño), se deja la lectura original.
+- Las correcciones de texto que haces (palabras mal leídas, confusiones de letras) siguen alimentando las sugerencias.
+- La pestaña Diagnóstico muestra «¿Mejora la lectura de la descripción?»: porcentaje de líneas que tuviste que corregir en las primeras vs. las últimas facturas revisadas, y con zona vs. sin zona. Esa cifra debe bajar con el tiempo.
+- El botón ⚑ «Se equivocó» se eliminó: no cambiaba la lectura (solo un ajuste menor de confianza con muchas marcas).
 
 Fundamento (prácticas actuales): registrar toda corrección como verdad de campo y medir tasas de error por campo/motor
 ([AWS: HITL para extracción de documentos](https://builder.aws.com/content/3HR4WZAl4gsTJ02TR1ACFzwJ2Gb/building-a-human-in-the-loop-review-system-for-ai-document-extraction),

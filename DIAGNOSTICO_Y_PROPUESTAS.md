@@ -37,7 +37,6 @@ Debilidades estructurales:
 | Pesos de motor y campo (Beta / Wilson) | al **votar**, cada vez que se abre una factura | Sí, inmediato y sin reprocesar. En el resumen incremental (>150 facturas) los pesos se refrescan cada ≥10 validaciones o 60 s. |
 | Pares de palabras corregidas y vocabulario | sugerencias al abrir | Se muestran como sugerencia; **no se aplican solos**. |
 | Plantillas y zonas por emisor | confianza y sugerencias al abrir | Sí (reconocimiento + efecto en confianza + recálculo de pendientes del mismo emisor). No alteran la lectura. |
-| Errores señalados (⚑) | tasa por campo → baja la confianza | Sí, al abrir. |
 | Memoria por RUC (valores de otra factura) | votación | Apagada por defecto, a pedido tuyo. |
 | Facturas ya validadas | protegidas del reproceso general | Correcto: son la base del aprendizaje. Consecuencia: **sus lecturas quedan congeladas** y no se vuelven a medir con motores o reglas nuevos. |
 

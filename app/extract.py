@@ -246,7 +246,7 @@ def parse_sections(rows, sec, put):
 ACTIVE_RULES = {}  # etiquetas aprendidas vigentes; las fija el hilo de procesamiento
 
 
-def parse_fields(segs, extra=None):
+def parse_fields(segs, extra=None, tabla=False):
     """Devuelve (fields, evidence, items, cuotas)."""
     extra = ACTIVE_RULES if extra is None else extra
     rows = group_rows(segs)
@@ -402,7 +402,7 @@ def parse_fields(segs, extra=None):
                 put("moneda", re.search(r"S\s*/|US\s*\$", row["f"]).group(0), row)
 
     # ítems y cuotas
-    items, cuotas, in_table, last_is_tax, has_line_total, has_unit_col = [], [], False, False, False, False
+    items, cuotas, in_table, last_is_tax, has_line_total, has_unit_col = [], [], bool(tabla), False, False, False
     has_code_col = False
     def linea(cant, middle, um, vu, imp):
         """Una línea de detalle: unidad | código | descripción. A «descripcion» solo llega su propia columna."""

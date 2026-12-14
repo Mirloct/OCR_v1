@@ -221,7 +221,7 @@ class Diagnostics:
                                "n": max(1, int(t.get("n", 1))), "fecha": str(t.get("fecha", ""))[:20]}
                     except (KeyError, TypeError, ValueError):
                         continue
-                    if field in extract.FIELDS and new["p"] >= 1 and len(new["box"]) == 4 and new["box"][0] < new["box"][2] and new["box"][1] < new["box"][3]:
+                    if (field in extract.FIELDS or field == "detalle") and new["p"] >= 1 and len(new["box"]) == 4 and new["box"][0] < new["box"][2] and new["box"][1] < new["box"][3]:
                         mine = tpl.setdefault(ruc, {})
                         if field not in mine or new["n"] > mine[field]["n"]:
                             mine[field] = new

@@ -105,7 +105,7 @@
           <button id="remove" class="btn danger">Quitar documento</button>
           <span id="saved" class="muted"></span>
         </div>
-        <details open><summary>Descripción y cuotas</summary><p class="muted">La descripción se guarda tal cual la escribas aquí; si la dejas como está, se exporta igual que se leyó de la factura.</p><p class="muted" id="itemsinfo"></p><div class="scroll"><table id="items"></table></div><button id="additem" class="btn ghost" type="button">＋ Agregar línea</button></details>
+        <details open><summary>Descripción y cuotas</summary><p class="muted">La descripción se guarda tal cual la escribas aquí; si la dejas como está, se exporta igual que se leyó de la factura.</p><p class="muted" id="itemsinfo"></p><button id="zonatabla" class="btn ghost zonabtn" data-field="detalle" type="button" title="Dibuja un rectángulo sobre toda la tabla de detalle (y cuotas): se leen las líneas solo desde ahí y el modelo aprende dónde está la tabla de este emisor">▭ Marcar zona de Descripción y cuotas</button><div class="scroll"><table id="items"></table></div><button id="additem" class="btn ghost" type="button">＋ Agregar línea</button></details>
         <details><summary>Transcripción por motor</summary><select id="tpick"></select><pre id="transcript"></pre></details>
       </div>
     </div>
@@ -153,6 +153,7 @@
       </div>
       <p class="muted">El anónimo no lleva archivos, nombres ni valores; el texto va enmascarado (solo quedan palabras genéricas como «Fecha» o «Total»). Revísalo antes de compartirlo. El completo contiene todo.</p>
     </div>
+    <div class="card"><h2>¿Mejora la lectura de la descripción?</h2><p class="muted" id="desctend"></p></div>
     <div class="card"><h2>Causa raíz de los errores</h2><p class="muted" id="rcainfo"></p><div class="scroll"><table id="rca"></table></div></div>
     <div class="card"><h2>Reglas aprendidas de tus validaciones</h2>
       <p class="muted">Una etiqueta nueva solo se adopta si corrige al menos 2 documentos y no empeora ningún campo de los validados. Se aplica a lo que proceses o reproceses sin validar.</p>
