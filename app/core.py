@@ -652,8 +652,6 @@ class Core:
             stats = self.ranking()[0]
         res, errors = self.results_for(sha)
         voted = ensemble.vote(res, self.meta(), stats) if res else {}
-        if voted and not self.validation(sha) and self.config.get("memoria_por_ruc", False):
-            self._apply_issuer_memory(voted)  # apagado por defecto: lo leído de ESTA factura no se reemplaza por lo de otra del mismo RUC
         best_items = max(res.items(), key=lambda kv: (
             self.registry.get(kv[0]) is not None and kv[0] == "xml_ubl", kv[0] != "doctr",
             len(kv[1]["items"]), self.registry[kv[0]].prior if kv[0] in self.registry else 0),
@@ -669,8 +667,8 @@ class Core:
             for n, i in enumerate(items):
                 suggestions += [{"campo": "descripcion", "linea": n, **x}
                                 for x in glosa.suggest(i.get("descripcion"), known, pares=pares, confusiones=conf)]
-            for k in ("emisor", "receptor", "direccion_emisor"):
-                suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), known, nombre=True, pares=pares, confusiones=conf)]
+            for k in ("emisor", "receptor", "direccion_emisor"):   # nombres y direcciones: solo lo que dice ESTA factura, sin vocabulario de otras
+                suggestions += [{"campo": k, **x} for x in glosa.suggest(fields.get(k), (), nombre=True)]
         zonas, plantilla = ({}, None)
         if voted:
             ref = voted if not reviewed else {k: {"value": v} for k, v in reviewed["truth"].items()}   # revisada: se compara con los valores finales
@@ -781,25 +779,6 @@ class Core:
                 if row.get("ruc_emisor") == ruc and sha not in self._touch:
                     self._touch.add(sha); n += 1
         return n
-
-    def _apply_issuer_memory(self, voted):
-        """(Opcional, `memoria_por_ruc: true`) Emisor ya validado antes con el mismo RUC: pone su nombre y dirección confirmados
-        en lugar de lo leído. Apagado por defecto porque oculta lo que de verdad dice la factura nueva."""
-        ruc = voted["ruc_emisor"]["value"]
-        if not ruc or not extract.valid_ruc(ruc) or voted["ruc_emisor"]["level"] == "conflicto":
-            return
-        for (data,) in self.q("SELECT data FROM validations ORDER BY id DESC"):
-            truth = json.loads(data)["truth"]
-            if truth.get("ruc_emisor") != ruc:
-                continue
-            for k in ("emisor", "direccion_emisor"):
-                v = voted[k]
-                if truth.get(k) and v["level"] != "xml" and \
-                        extract.compare_key(k, truth[k]) != extract.compare_key(k, v["value"]):
-                    if v["value"]:
-                        v["alternatives"].insert(0, {"value": v["value"], "engines": v["support"]})
-                    v.update(value=truth[k], support=[], level="memoria", score=1.0)
-            return
 
     def summary_cached(self):
         """summary() solo cuando algo cambió. El cálculo es incremental (solo se rehacen los documentos tocados), así que

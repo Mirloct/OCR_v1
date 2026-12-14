@@ -68,3 +68,7 @@ Pendiente (no hecho): aprender columnas de la tabla por plantilla (la zona de ce
 - Un nombre de emisor con estructura de dirección (empieza con AV./JR./CALLE…, o junta número, lote/manzana, urbanización, km, distrito-provincia-departamento) pierde peso en la votación: gana la lectura de otro motor que sí parezca nombre, aunque el motor «mejor» diga otra cosa.
 - Si el emisor es igual a la dirección del emisor, se busca entre las lecturas de los motores una que no se repita; si no hay, queda en «conflicto», con la confianza muy baja y un aviso en la factura.
 - Al guardar, si el emisor parece dirección o repite la dirección, el botón pide confirmar (segundo clic), igual que con campos críticos vacíos.
+
+
+## Nombres y direcciones: cada factura se lee sola
+Emisor, receptor y dirección del emisor salen **solo y exclusivamente de la factura que se está leyendo**. Se eliminó la memoria por RUC (ya no existe, ni siquiera opcional); las sugerencias para esos campos no usan el vocabulario ni las correcciones de otras facturas; y la zona aprendida de un emisor no sube la confianza de un nombre o dirección (solo puede bajarla si dice algo distinto). Lo que sí se comparte entre facturas: pesos por motor y campo, reglas de etiquetas, códigos de producto confirmados y la zona de la tabla de detalle.

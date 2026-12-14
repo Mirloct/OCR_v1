@@ -1002,34 +1002,23 @@ class EndToEnd(unittest.TestCase):
             self.assertTrue(any("La página tuvo un error" in a["texto"] for a in core.actividad_lista()))
             srv.shutdown()
 
-    def test_issuer_memory_is_off_by_default(self):
-        """Lo leído de una factura no se reemplaza por lo validado en otra del mismo RUC (salvo que se active a propósito)."""
+    def test_names_and_addresses_are_never_linked_between_invoices(self):
+        """Emisor, receptor y dirección salen solo de ESTA factura: no hay memoria por RUC ni vocabulario/zona de otras que suba su confianza."""
         with tempfile.TemporaryDirectory() as tmp:
             core = Core(tmp, OFFLINE)
-            voted = {"ruc_emisor": {"value": "20100070970", "level": "consenso"},
-                     "emisor": {"value": "LEIDO DE ESTA FACTURA", "level": "consenso", "support": ["a"], "alternatives": []},
-                     "direccion_emisor": {"value": None, "level": "sin_dato", "support": [], "alternatives": []}}
+            self.assertFalse(hasattr(core, "_apply_issuer_memory"))
             core.q("INSERT INTO validations(sha, ts, reviewer, data) VALUES(?,?,?,?)",
                    ("otra", time.time(), "x", json.dumps({"truth": {"ruc_emisor": "20100070970", "emisor": "NOMBRE DE OTRA FACTURA"}})))
-            ya = lambda: voted["emisor"]["value"]
-            core.config.pop("memoria_por_ruc", None)
-            if core.config.get("memoria_por_ruc", False):
-                core._apply_issuer_memory(voted)
-            self.assertEqual(ya(), "LEIDO DE ESTA FACTURA")
-            core.config["memoria_por_ruc"] = True                      # solo si se enciende a propósito
-            core._apply_issuer_memory(voted)
-            self.assertEqual(ya(), "NOMBRE DE OTRA FACTURA")
-            # y document() no la invoca si está apagada
             nombre, data, _ = next(x for x in make_samples.build() if x[0].lower().endswith(".xml"))
             sha = core.add(nombre, data)[0]["sha"]; core.enqueue([sha]); core.wait()
-            llamadas = []
-            core._apply_issuer_memory = lambda v: llamadas.append(1)
-            core.config["memoria_por_ruc"] = False
-            core.document(sha)
-            self.assertEqual(llamadas, [])
-            core.config["memoria_por_ruc"] = True
-            core.document(sha)
-            self.assertEqual(llamadas, [1])
+            self.assertNotEqual(core.document(sha)["ensemble"]["emisor"]["value"], "NOMBRE DE OTRA FACTURA")
+        from app import confianza
+        voted = {"emisor": {"value": "ACME SAC", "level": "acuerdo", "score": 0.7, "support": ["ppocr_v6", "easyocr"]}}
+        meta = {"ppocr_v6": {"family": "paddle", "prior": 0.8}, "easyocr": {"family": "easy", "prior": 0.7}}
+        base = confianza.evaluar(voted, {}, [], [], [], meta, {})["campos"]["emisor"]["p"]
+        con = confianza.evaluar(voted, {}, [], [], [], meta, {}, {"emisor": {"valor": "ACME SAC"}})["campos"]["emisor"]["p"]
+        self.assertEqual(base, con)                                  # la zona aprendida no sube la confianza de un nombre
+
 
     def test_incremental_summary_matches_full_recompute(self):
         with tempfile.TemporaryDirectory() as tmp:

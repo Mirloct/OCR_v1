@@ -257,7 +257,7 @@ def evaluar(voted, results, items_ocr, issues, suggestions, meta, stats, zonas=N
         else:
             p, why, partes = _campo(f, voted.get(f), meta, stats, values, issues, avisos, cuadra, results)
         z = (zonas or {}).get(f)
-        if p and z and f != "ruc_emisor" and f in voted and voted[f].get("value") not in (None, ""):
+        if p and z and f not in ("ruc_emisor", "emisor", "receptor", "direccion_emisor") and f in voted and voted[f].get("value") not in (None, ""):
             if compare_key(f, z["valor"]) == compare_key(f, voted[f]["value"]):
                 p = min(1.0, p + 0.05)       # la zona que enseñaste para este emisor dice lo mismo
             else:
